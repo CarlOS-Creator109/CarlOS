@@ -7,6 +7,7 @@
  * Con banderas imprime solo un dato (lo usa cinit):
  *   --kbd --mouse --other --cpu --gpu --ram --disks --net --others
  *   --type MS TEXTO   escribe TEXTO letra por letra (MS ms entre letras)
+ *   --cain            la ficha oficial de Cain
  * CINFO_ROOT=/ruta  antepone un prefijo a /proc y /sys (para pruebas).
  */
 #define _GNU_SOURCE
@@ -304,9 +305,46 @@ static int visible_len(const char *s)
     return n;
 }
 
+/* logo a la izquierda, lineas a la derecha (centradas respecto al logo) */
+static void side_by_side(const char *logo_path, char **info, int ni, int palette)
+{
+    char line[512];
+    char *logo[64]; int nl = 0;
+    if (logo_path && strcmp(logo_path, "none")) {
+        FILE *f = fopen(logo_path, "r");
+        if (f) {
+            while (nl < 64 && fgets(line, sizeof line, f)) {
+                line[strcspn(line, "\n")] = 0;
+                logo[nl++] = strdup(line);
+            }
+            fclose(f);
+        }
+    }
+    int pad = 0;
+    for (int i = 0; i < nl; i++) { int v = visible_len(logo[i]); if (v > pad) pad = v; }
+    if (nl) pad += 3;
+
+    int rows = nl > ni ? nl : ni;
+    /* centra la info verticalmente respecto al logo */
+    int off = nl > ni ? (nl - ni) / 2 : 0;
+    for (int r = 0; r < rows; r++) {
+        int w = 0;
+        if (r < nl) { fputs(logo[r], stdout); w = visible_len(logo[r]); }
+        for (; w < pad; w++) putchar(' ');
+        int k = r - off;
+        if (k >= 0 && k < ni) fputs(info[k], stdout);
+        putchar('\n');
+    }
+    if (use_color && palette) {   /* paleta de colores como fastfetch */
+        for (int i = 0; i < pad; i++) putchar(' ');
+        for (int c = 40; c <= 47; c++) printf("\033[%dm  ", c);
+        printf("\033[0m\n");
+    }
+}
+
 static void pretty(const char *logo_path)
 {
-    char host[64] = "carlos", b[256], line[512], rel[128];
+    char host[64] = "carlos", b[256], rel[128];
     gethostname(host, sizeof host);
     const char *user = getenv("USER"); if (!user) user = "root";
 
@@ -346,37 +384,7 @@ static void pretty(const char *logo_path)
     get_disks(b, sizeof b);    ADD("Discos", b);
     get_net(b, sizeof b);      ADD("Red", b);
 
-    char *logo[64]; int nl = 0;
-    if (logo_path && strcmp(logo_path, "none")) {
-        FILE *f = fopen(logo_path, "r");
-        if (f) {
-            while (nl < 64 && fgets(line, sizeof line, f)) {
-                line[strcspn(line, "\n")] = 0;
-                logo[nl++] = strdup(line);
-            }
-            fclose(f);
-        }
-    }
-    int pad = 0;
-    for (int i = 0; i < nl; i++) { int v = visible_len(logo[i]); if (v > pad) pad = v; }
-    if (nl) pad += 3;
-
-    int rows = nl > ni ? nl : ni;
-    /* centra la info verticalmente respecto al logo */
-    int off = nl > ni ? (nl - ni) / 2 : 0;
-    for (int r = 0; r < rows; r++) {
-        int w = 0;
-        if (r < nl) { fputs(logo[r], stdout); w = visible_len(logo[r]); }
-        for (; w < pad; w++) putchar(' ');
-        int k = r - off;
-        if (k >= 0 && k < ni) fputs(info[k], stdout);
-        putchar('\n');
-    }
-    if (use_color) {          /* paleta de colores como fastfetch */
-        for (int i = 0; i < pad; i++) putchar(' ');
-        for (int c = 40; c <= 47; c++) printf("\033[%dm  ", c);
-        printf("\033[0m\n");
-    }
+    side_by_side(logo_path, info, ni, 1);
 }
 
 /* escribe TEXT letra por letra, MS milisegundos entre letras.
@@ -398,6 +406,41 @@ static void typewrite(int ms, const char *t)
     putchar('\n');
 }
 
+/* ---------- cinfo --cain: la ficha oficial de Cain ---------- */
+static void cain_card(void)
+{
+    /* nacio el 29/nov/2026 (hora de Mexico) */
+    struct tm nac = {0};
+    nac.tm_year = 2026 - 1900; nac.tm_mon = 10; nac.tm_mday = 29; nac.tm_hour = 12;
+    long dias = (long)(difftime(time(NULL), mktime(&nac)) / 86400.0) + 1;
+    if (dias < 1) dias = 1;
+    char edad[64];
+    snprintf(edad, sizeof edad, "%ld %s", dias, dias == 1 ? "dia" : "dias");
+
+    char *info[24]; int ni = 0;
+    char tmp[300];
+    #define L(txt) info[ni++] = strdup(txt)
+    #define KV(k, v) do { kv(tmp, sizeof tmp, k, v); info[ni++] = strdup(tmp); } while (0)
+    snprintf(tmp, sizeof tmp, use_color ? "\033[1;92m%s\033[0m" : "%s", "Cain de los santos kernels");
+    L(tmp);
+    L("--------------------------");
+    KV("Edad", edad);
+    KV("Tipo", "bola de luz movil");
+    KV("Nacimiento", "29/nov/2026, en GIMP");
+    KV("Gustos", "no tiene, es una bola");
+    KV("Creador", "Carlos J.");
+    KV("Estados", "abierto, parpadeando, contento (^^)");
+    KV("Habitat", "/etc/cain/, la consola VGA");
+    L("         y el fondo de Xfce, en su loma");
+    KV("Debilidad", "las lectoras de CD vacias");
+    KV("Nota", "segun la fisica no deberia");
+    L("      ser posible. Si ve un Cain en la");
+    L("      vida real, vaya al psicologo.");
+    #undef L
+    #undef KV
+    side_by_side("/etc/cain/happy.ansi", info, ni, 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 4 && !strcmp(argv[1], "--type")) {      /* cinfo --type MS TEXTO */
@@ -415,11 +458,13 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--plain")) use_color = 0;
         else if (!strcmp(argv[i], "--logo") && i + 1 < argc) logo = argv[++i];
-        else if (!strcmp(argv[i], "--version")) { puts("cinfo 0.1 (CarlOS)"); return 0; }
+        else if (!strcmp(argv[i], "--version")) { puts("cinfo 0.3 (CarlOS)"); return 0; }
+        else if (!strcmp(argv[i], "--cain")) { cain_card(); return 0; }
         else if (!strcmp(argv[i], "--help")) {
             puts("uso: cinfo [--plain] [--logo ARCHIVO|none] "
                  "[--kbd|--mouse|--other|--cpu|--gpu|--ram|--disks|--net|--others]\n"
-                 "       cinfo --type MS TEXTO   (escribe letra por letra)");
+                 "       cinfo --type MS TEXTO   (escribe letra por letra)\n"
+                 "       cinfo --cain            (la ficha oficial de Cain)");
             return 0;
         } else mode = i;
     }

@@ -41,7 +41,7 @@ Al cambiar de kernel hay que repetir `initrd` y `sfs` (los modulos van con su ve
     - `linux-carlos` kernel de la Dell + modulos (solo si hay kernel/bzImage)
     - `carlos-instalador` cinstall, el instalador
 - `rootfs/etc/cain/`           logo de Cain (open, blink, happy)
-- `src/cinfo.c`                cinfo (estilo fastfetch, detecta GPU por PCI)
+- `src/cinfo.c`                cinfo (estilo fastfetch, detecta GPU por PCI); `cinfo --cain`: ver CAIN.md
 - `kernel/carlos.fragment`     opciones de kernel encima de la config de Arch
 - `iso/boot/grub/grub.cfg`     menu de GRUB
 

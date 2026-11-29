@@ -1,6 +1,6 @@
 # cinfo: informacion del sistema estilo fastfetch, con Cain
 pkgname=cinfo
-pkgver=0.2
+pkgver=0.3
 pkgrel=1
 pkgdesc="Informacion del sistema de CarlOS con el logo de Cain"
 arch=(x86_64)
@@ -10,7 +10,7 @@ depends=(glibc carlos-cain)
 makedepends=(gcc)
 
 build() {
-    gcc $CFLAGS -O2 -Wall -Wno-format-truncation -Wno-parentheses \
+    gcc $CFLAGS -O2 -Wall -Wno-format-truncation -Wno-parentheses -Wno-stringop-truncation \
         -o cinfo "$startdir/../../src/cinfo.c" $LDFLAGS
 }
 

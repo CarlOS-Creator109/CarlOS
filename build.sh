@@ -70,7 +70,7 @@ compile_cinfo() {
     mkdir -p $B
     if [ ! -f $B/cinfo ] || [ src/cinfo.c -nt $B/cinfo ]; then
         echo "== compilando cinfo (estatico) =="
-        gcc -O2 -Wall -Wno-format-truncation -Wno-parentheses -static -o $B/cinfo src/cinfo.c
+        gcc -O2 -Wall -Wno-format-truncation -Wno-parentheses -Wno-stringop-truncation -static -o $B/cinfo src/cinfo.c
         strip $B/cinfo 2>/dev/null || true
     fi
 }
