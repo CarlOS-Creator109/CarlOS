@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # cinit - PID 1 de CarlOS (etapa 1, vive en el initramfs con BusyBox)
 #
 #   1. monta /dev /proc /sys y carga los modulos tempranos (si el kernel los necesita)

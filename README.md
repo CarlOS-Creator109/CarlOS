@@ -20,6 +20,7 @@ Opciones del kernel: `carlos.shell` (quedarse en BusyBox), `carlos.text` (sin es
     ./build.sh deps                 # una vez
     ./build.sh sysroot              # una vez: baja Xfce y Arch base (~1 GB, pide sudo)
     DESKTOP=lxde ./build.sh sysroot # ...o con LXDE
+    ./build.sh add mpv netsurf      # agrega paquetes de Arch al sysroot ya hecho
     ./build.sh pkgs                 # compila los paquetes de CarlOS -> build/repo
     ./build.sh initrd               # BusyBox + cinit + modulos tempranos
     ./build.sh sfs                  # instala [carlos] con pacman y crea build/carlos.sfs
@@ -76,3 +77,19 @@ En el live hay un icono "Instalar CarlOS" en el escritorio (o `sudo cinstall` en
 
 El usuario del live es `carlos` (sin contrasena, sudo sin contrasena). En GRUB,
 `carlos.root` entra como root.
+
+## Release
+
+    ./build.sh release      # rehace todo y deja build/release/carlos-VER/
+
+Lleva la ISO, el kernel (bzImage + modulos + config), el repo [carlos], la lista de
+paquetes, FUENTES.md, NOTAS.md y SHA256SUMS. Para cumplir la GPL con el kernel, pon
+el codigo que compilaste en kernel/ (ej. kernel/linux-7.3.6.tar.xz) y la config en
+kernel/config (dell-build.sh ya la trae).
+
+## Licencia
+
+CarlOS (cinit, cinit2, cinfo, cinstall, scripts y paquetes propios) es software libre
+bajo la **GNU GPL version 2 o (a tu eleccion) cualquier version posterior**
+(GPL-2.0-or-later). Ver `LICENSE`. El kernel Linux es GPL-2.0-only; los paquetes de
+Arch Linux conservan cada uno su licencia.

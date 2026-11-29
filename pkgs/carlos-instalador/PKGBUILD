@@ -4,7 +4,7 @@ pkgver=0.1
 pkgrel=1
 pkgdesc="Instalador de CarlOS (cinstall)"
 arch=(any)
-license=(custom)
+license=(GPL-2.0-or-later)
 options=(!debug)
 depends=(bash dialog util-linux e2fsprogs dosfstools grub efibootmgr shadow sudo openssl)
 

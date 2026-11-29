@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # cinit2 - etapa 2 de CarlOS: PID 1 dentro del sistema completo (base Arch).
 # No usa systemd como init: levanta udev, dbus y la red a mano, y entra a
 # Xfce (o LXDE) con autologin de root en tty1. tty2 queda con login normal.

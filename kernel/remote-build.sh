@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # remote-build.sh - se ejecuta EN LA DELL (lo lanza dell-build.sh desde la Vaio por SSH)
 # Variables:
 #   KVER  version (ej. 7.3.6)

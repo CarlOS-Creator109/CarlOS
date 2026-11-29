@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* cinfo - informacion del sistema CarlOS, estilo fastfetch
  *
  *   gcc -O2 -static -o cinfo cinfo.c

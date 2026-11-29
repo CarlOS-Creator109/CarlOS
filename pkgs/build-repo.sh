@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # build-repo.sh - compila los paquetes de CarlOS y arma el repo [carlos]
 # Salida: build/repo/*.pkg.tar.zst + carlos.db.tar.zst
 # (lo llama ./build.sh pkgs; makepkg NO se corre como root)

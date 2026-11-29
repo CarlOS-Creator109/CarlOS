@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Pone el fondo de Cain: 16:9 o 4:3 segun la pantalla. Lo lanza el autostart.
 D=/usr/share/backgrounds/carlos
 sleep 3

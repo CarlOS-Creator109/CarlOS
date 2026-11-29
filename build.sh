@@ -1,9 +1,11 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # build.sh - arma CarlOS en la VAIO (la Dell solo compila el kernel)
 #
 #   ./build.sh deps        instala lo necesario (pacman)
 #   ./build.sh sysroot     arma build/sysroot con Xfce (pacstrap, pide sudo)
 #                          DESKTOP=lxde ./build.sh sysroot   -> LXDE en vez de Xfce
+#   ./build.sh add P...    instala paquetes de Arch en el sysroot ya hecho (ej: add mpv netsurf)
 #   ./build.sh pkgs        compila los paquetes de CarlOS -> build/repo (repo [carlos])
 #   ./build.sh sfs         instala los paquetes [carlos] en el sysroot y crea build/carlos.sfs
 #   ./build.sh initrd      arma build/initrd.gz (BusyBox + cinit + cinfo + modulos tempranos)
@@ -11,6 +13,7 @@
 #   ./build.sh iso         arma build/carlos.iso (GRUB, BIOS+UEFI)
 #   ./build.sh run-iso     prueba la ISO en QEMU
 #   ./build.sh all         initrd + sfs + iso (el sysroot se arma una vez aparte)
+#   ./build.sh release     todo + build/release/carlos-VER/ (ISO, kernel, fuentes, SHA256SUMS)
 #   ./build.sh clean       borra build/ (menos el sysroot)
 #
 # Kernel: kernel/bzImage + kernel/modules.tar.gz (de kernel/dell-build.sh).
@@ -133,7 +136,8 @@ cmd_sysroot() {
           linux-firmware mesa
           xorg-server xorg-xinit xorg-xauth xf86-video-vesa xf86-video-fbdev xf86-input-libinput
           ttf-dejavu xterm xorg-xrandr procps-ng sudo
-          grub efibootmgr dosfstools e2fsprogs dialog arch-install-scripts $DPKGS"
+          grub efibootmgr dosfstools e2fsprogs dialog arch-install-scripts
+          mpv netsurf $DPKGS"
     $SUDO mkdir -p $S
     echo "== pacstrap en $S ($DESKTOP), puede tardar y bajar ~1 GB =="
     # shellcheck disable=SC2086
@@ -146,6 +150,24 @@ cmd_pkgs() {
     command -v makepkg >/dev/null || die "falta makepkg (pacman base-devel)"
     [ "$(id -u)" != 0 ] || [ -n "$ALLOW_ROOT_MAKEPKG" ] || die "makepkg no se corre como root"
     bash pkgs/build-repo.sh
+}
+
+# pacman DENTRO del sysroot, en un espacio de montajes PRIVADO (unshare): el sysroot
+# montado sobre si mismo (pacman lo exige) + arch-chroot. Al salir, el kernel tira esos
+# montajes solo: aunque algo falle, en el sistema de la Vaio no queda nada montado.
+sysroot_pacman() {
+    command -v arch-chroot >/dev/null || die "falta arch-chroot (./build.sh deps)"
+    [ -d $S/usr/bin ] || die "no hay sysroot: corre ./build.sh sysroot"
+    # shellcheck disable=SC2016
+    $SUDO unshare --mount --propagation private sh -c \
+        'R=$1; shift; mount --bind "$R" "$R" && exec arch-chroot "$R" pacman "$@"' \
+        sh "$(realpath $S)" "$@"
+}
+
+cmd_add() {
+    [ $# -gt 0 ] || die "uso: ./build.sh add paquete [paquete...]"
+    sysroot_pacman -Syu --needed --noconfirm "$@"   # -Syu: en Arch no se instala con la base vieja
+    echo "== instalado en el sysroot: $* (ahora ./build.sh sfs) =="
 }
 
 # mete el repo [carlos] dentro del sistema y deja pacman listo para usarlo
@@ -164,8 +186,18 @@ setup_pacman() {
     fi
 }
 
+sysroot_limpio() {     # nada montado dentro del sysroot (si no, entra el /dev de la Vaio a la imagen)
+    local m
+    # findmnt -R CARPETA no ve montajes DENTRO si la carpeta no es montaje: revisar la lista completa
+    m=$(findmnt -rn -o TARGET | grep -F "$(realpath -m $S)/" || true)
+    [ -z "$m" ] || die "hay cosas montadas dentro de $S:
+$m
+quitalas con:  sudo umount -R $S   (o sudo umount -lR $S)  y vuelve a intentar"
+}
+
 cmd_sfs() {
     [ -d $S/usr/bin ] || die "no hay sysroot: corre ./build.sh sysroot"
+    sysroot_limpio
     command -v mksquashfs >/dev/null || die "falta squashfs-tools (./build.sh deps)"
     kernel_detect; modules_root
     [ -f $B/repo/carlos.db.tar.zst ] && [ -z "$(find src rootfs/etc pkgs kernel -newer $B/repo/carlos.db.tar.zst -type f | head -1)" ] \
@@ -185,18 +217,8 @@ cmd_sfs() {
 
     echo "== instalando paquetes de CarlOS con pacman =="
     PK=$(cd $B/repo && ls *.pkg.tar.zst | grep -v -- '-debug-' | sed 's|^|/usr/share/carlos/repo/|')
-    command -v arch-chroot >/dev/null || die "falta arch-chroot (./build.sh deps)"
-    # Todo en un espacio de montajes PRIVADO (unshare): el sysroot montado sobre si
-    # mismo (pacman lo exige) + arch-chroot. Al salir, el kernel tira esos montajes
-    # solo: aunque algo falle, en el sistema de la Vaio no queda nada montado.
-    R=$(realpath $S)
-    # shellcheck disable=SC2016,SC2086
-    $SUDO unshare --mount --propagation private sh -c \
-        'R=$1; shift; mount --bind "$R" "$R" && exec arch-chroot "$R" pacman -U --noconfirm --needed --overwrite "*" "$@"' \
-        sh "$R" $PACMAN_EXTRA $PK
-    if findmnt -R "$(realpath $S)" -n -o TARGET | grep -qv "^$(realpath $S)\$"; then
-        die "quedaron cosas montadas dentro de $S (revisa: findmnt -R $S)"
-    fi
+    # shellcheck disable=SC2086
+    sysroot_pacman -U --noconfirm --needed --overwrite '*' $PACMAN_EXTRA $PK
 
     $SUDO mkdir -p $S/etc/carlos
     [ -f $S/.carlos-desktop ] && $SUDO cp $S/.carlos-desktop $S/etc/carlos/desktop
@@ -221,10 +243,79 @@ cmd_sfs() {
 
     echo "== squashfs (zstd) =="
     rm -f $B/carlos.sfs
-    $SUDO mksquashfs $S $B/carlos.sfs -noappend -comp zstd -Xcompression-level 15 \
-        -e .carlos-desktop var/cache/pacman/pkg -quiet
+    sysroot_limpio
+    # dev/ proc/ sys/ run/ tmp/ van VACIOS: se llenan al arrancar
+    $SUDO mksquashfs $S $B/carlos.sfs -noappend -comp zstd -Xcompression-level 15 -quiet \
+        -wildcards -e .carlos-desktop 'var/cache/pacman/pkg/*' 'dev/*' 'proc/*' 'sys/*' 'run/*' 'tmp/*'
+    NOD=$(unsquashfs -lls $B/carlos.sfs 2>/dev/null | grep -c '^[bc]' || true)
+    [ "$NOD" -le 5 ] || die "el squashfs trae $NOD nodos de dispositivo: algo estaba montado en $S"
     $SUDO chown "$(id -u):$(id -g)" $B/carlos.sfs
     echo "== listo: $B/carlos.sfs ($(du -h $B/carlos.sfs | cut -f1)) =="
+}
+
+# ------------------------------------------------------------ release para GitHub
+cmd_release() {
+    VER=$(sed -n 's/^CarlOS \([0-9.]*\).*/\1/p' rootfs/etc/carlos-release)
+    [ -n "$VER" ] || die "no pude leer la version de rootfs/etc/carlos-release"
+    echo "== release CarlOS $VER: se rehace todo para que la ISO sea coherente =="
+    cmd_initrd; cmd_sfs; cmd_iso
+    kernel_detect
+    R=$B/release/carlos-$VER
+    rm -rf "$R"; mkdir -p "$R"
+
+    ln -f $B/carlos.iso "$R/carlos-$VER-x86_64.iso" 2>/dev/null || cp $B/carlos.iso "$R/carlos-$VER-x86_64.iso"
+
+    # kernel: binario + modulos + config exacta (+ codigo fuente si lo tienes)
+    if [ "$K" = kernel/bzImage ]; then
+        tar czf "$R/linux-carlos-$V.tar.gz" -C kernel bzImage modules.tar.gz
+        [ -f kernel/config ] && cp kernel/config "$R/config-$V" \
+            || echo "AVISO: falta kernel/config (scp linuxdell@...:carlos-kernel/linux-X/.config kernel/config)"
+        cp kernel/carlos.fragment "$R/"
+        KSRC=$(ls kernel/linux-*.tar.xz 2>/dev/null | head -1)
+        if [ -n "$KSRC" ]; then cp "$KSRC" "$R/"
+        else echo "AVISO: sin kernel/linux-X.tar.xz: el release no lleva el codigo del kernel (la GPL lo pide)"; fi
+    else
+        echo "AVISO: el release usa el kernel de Arch de la Vaio, no linux-carlos"
+    fi
+
+    # paquetes de CarlOS (repo [carlos]) y lista de todo lo que trae la imagen
+    tar czf "$R/repo-carlos-$VER.tar.gz" -C $B/repo .
+    pacman -r $S -Q > "$R/paquetes.txt"
+    BBV=$("${BUSYBOX:-busybox}" 2>&1 | head -1)
+    {
+        echo "# Codigo fuente de CarlOS $VER"
+        echo
+        echo "- **CarlOS** (cinit, cinit2, cinfo, cinstall, paquetes, build.sh): este repositorio,"
+        echo "  licencia GPL-2.0-or-later. El tag de este release es el codigo exacto."
+        echo "- **Kernel Linux $V** (GPL-2.0-only): \`$(basename "${KSRC:-linux-X.tar.xz}")\` de kernel.org"
+        echo "  + \`config-$V\` (config exacta) + \`carlos.fragment\` (lo que CarlOS cambia sobre la config de Arch)."
+        echo "- **BusyBox** del initramfs: ${BBV:-busybox} (paquete de Arch \`busybox\`, codigo en busybox.net)."
+        echo "- **Sistema base**: paquetes de Arch Linux sin modificar; lista exacta con versiones en"
+        echo "  \`paquetes.txt\`. El codigo y las recetas de cada uno estan en https://gitlab.archlinux.org/archlinux/packaging/packages"
+    } > "$R/FUENTES.md"
+    {
+        echo "# CarlOS $VER (Cain)"
+        echo
+        echo "Kernel: $V"
+        echo "Escritorio: $(cat $S/etc/carlos/desktop 2>/dev/null || echo xfce)"
+        echo
+        echo "## Probar"
+        echo "Graba \`carlos-$VER-x86_64.iso\` en una USB (\`sudo dd if=carlos-$VER-x86_64.iso of=/dev/sdX bs=4M status=progress\`)"
+        echo "o usala en QEMU / VirtualBox. Usuario del live: \`carlos\` (sin contrasena)."
+        echo
+        echo "## Instalar"
+        echo "Icono \"Instalar CarlOS\" en el escritorio, o \`sudo cinstall\`."
+        echo
+        echo "## Verificar la descarga"
+        echo "\`sha256sum -c SHA256SUMS\`"
+    } > "$R/NOTAS.md"
+    ( cd "$R" && sha256sum -- * > SHA256SUMS )
+    echo "== release listo en $R =="
+    ls -lh "$R" | tail -n +2
+    echo
+    echo "Para publicarlo (con gh):"
+    echo "  git tag v$VER && git push origin v$VER"
+    echo "  gh release create v$VER $R/* --title \"CarlOS $VER (Cain)\" --notes-file $R/NOTAS.md"
 }
 
 qemu_accel() { [ -w /dev/kvm ] && echo "-enable-kvm -cpu host" || echo "-accel tcg"; }
@@ -271,13 +362,15 @@ case "${1:-help}" in
     deps)    cmd_deps ;;
     sysroot) cmd_sysroot ;;
     pkgs)    cmd_pkgs ;;
+    add)     shift; cmd_add "$@" ;;
     sfs)     cmd_sfs ;;
     initrd)  cmd_initrd ;;
     run)     cmd_run ;;
     iso)     cmd_iso ;;
     run-iso) cmd_run_iso ;;
     all)     cmd_initrd; cmd_sfs; cmd_iso ;;
-    clean)   findmnt -R "$(realpath -m $S)" >/dev/null 2>&1 && die "hay montajes en $S: sudo umount -R $S"
+    release) cmd_release ;;
+    clean)   findmnt -rn -o TARGET | grep -qF "$(realpath -m $S)" && die "hay montajes en $S: sudo umount -R $S"
              rm -rf $B/rootfs $B/iso $B/kmods $B/initrd.gz $B/carlos.sfs $B/carlos.iso $B/cinfo ;;
-    *)       sed -n '2,20p' "$0" ;;
+    *)       sed -n '2,23p' "$0" ;;
 esac

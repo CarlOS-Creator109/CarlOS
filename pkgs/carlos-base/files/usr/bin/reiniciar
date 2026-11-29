@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # si no eres root, se lo pide a sudo
 [ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
 sync

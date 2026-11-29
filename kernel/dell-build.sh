@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # dell-build.sh - corre en la VAIO: manda la compilacion del kernel a la Dell y
 # trae de vuelta kernel/bzImage.
 #
@@ -23,4 +24,5 @@ fi
 ssh "$DELL" "KVER=$KVER JOBS=${JOBS:-} BASE=${BASE:-arch} bash -s" < remote-build.sh
 scp "$DELL":carlos-kernel/linux-"$KVER"/arch/x86/boot/bzImage bzImage
 scp "$DELL":carlos-kernel/modules.tar.gz modules.tar.gz
+scp "$DELL":carlos-kernel/linux-"$KVER"/.config config   # la config exacta (va en el release)
 echo "== listo: kernel/bzImage ($(du -h bzImage | cut -f1)) y kernel/modules.tar.gz ($(du -h modules.tar.gz | cut -f1)) =="
