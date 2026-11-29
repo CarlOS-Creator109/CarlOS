@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Instalar CarlOS
+Comment=Instala CarlOS en el disco
+Icon=system-software-install
+Exec=sh -c 'if command -v xfce4-terminal >/dev/null; then exec xfce4-terminal --title "Instalar CarlOS" -x sudo cinstall; else exec xterm -title "Instalar CarlOS" -e sudo cinstall; fi'
+Terminal=false
+Categories=System;

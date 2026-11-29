@@ -1,0 +1,14 @@
+# cinstall: instalador de CarlOS (texto, con dialog)
+pkgname=carlos-instalador
+pkgver=0.1
+pkgrel=1
+pkgdesc="Instalador de CarlOS (cinstall)"
+arch=(any)
+license=(custom)
+options=(!debug)
+depends=(bash dialog util-linux e2fsprogs dosfstools grub efibootmgr shadow sudo openssl)
+
+package() {
+    cp -a "$startdir/files/." "$pkgdir/"
+    chmod 755 "$pkgdir/usr/bin/cinstall"
+}

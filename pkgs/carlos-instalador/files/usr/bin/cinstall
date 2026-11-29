@@ -1,0 +1,355 @@
+#!/bin/bash
+# cinstall - instalador de CarlOS
+#
+# Copia la imagen LIMPIA del live (/run/carlos/lower, no el sistema en uso),
+# crea el usuario, escribe fstab y pone GRUB (BIOS o UEFI).
+#
+# Modo automatico (sin preguntas, para pruebas o scripts):
+#   CINSTALL_AUTO=1 DISCO=/dev/sdX MODO=completo|particion [PART=/dev/sdXN] [ESP=/dev/sdXN]
+#   USUARIO=nombre CLAVE=... [EQUIPO=carlos] [AUTOLOGIN=si|no] [SWAP_GB=2]
+#   [GRUB=si|no] [ZONA=America/Mexico_City] [CINSTALL_SRC=/ruta] [CINSTALL_KARGS=...]
+VERSION=0.1
+set -u
+SRC=${CINSTALL_SRC:-/run/carlos/lower}
+T=/mnt/carlos-instalar
+LOG=/tmp/cinstall.log
+AUTO=${CINSTALL_AUTO:-}
+TITLE="Instalador de CarlOS $VERSION"
+
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+: > "$LOG"
+
+G='\033[1;92m'; Y='\033[1;93m'; R='\033[1;91m'; N='\033[0m'
+say()  { printf "${G}==>${N} %s\n" "$*"; echo "==> $*" >> "$LOG"; }
+run()  { echo "+ $*" >> "$LOG"; "$@" >> "$LOG" 2>&1; }
+
+cleanup() {
+    swapoff "$T/swapfile" 2>/dev/null
+    if mountpoint -q "$T" 2>/dev/null; then umount -R "$T" 2>/dev/null || umount -lR "$T"; fi
+}
+die() {
+    [ -z "$AUTO" ] && clear
+    printf "${R}ERROR:${N} %s\n" "$*" >&2
+    echo "ERROR: $*" >> "$LOG"
+    echo "Detalles en $LOG"
+    cleanup
+    exit 1
+}
+trap 'die "interrumpido"' INT TERM
+
+# ---------------------------------------------------------------- dialogo
+# En modo AUTO cada pregunta toma su respuesta de una variable.
+D() { dialog --backtitle "$TITLE" "$@" 3>&1 1>&2 2>&3; }
+ask_menu()  { # var titulo texto [tag desc]...
+    local v=$1; shift
+    if [ -n "$AUTO" ]; then echo "${!v:-}"; return; fi
+    local t=$1 x=$2; shift 2
+    D --title "$t" --menu "$x" 20 76 10 "$@" || die "cancelado"
+}
+ask_input() { # var titulo texto [default]
+    local v=$1
+    if [ -n "$AUTO" ]; then echo "${!v:-${4:-}}"; return; fi
+    D --title "$2" --inputbox "$3" 10 70 "${4:-}" || die "cancelado"
+}
+ask_pass()  { # var titulo texto
+    local v=$1
+    if [ -n "$AUTO" ]; then echo "${!v:-}"; return; fi
+    D --title "$2" --insecure --passwordbox "$3" 10 70 || die "cancelado"
+}
+ask_yes()   { # var titulo texto  -> 0 si
+    local v=$1
+    if [ -n "$AUTO" ]; then [ "${!v:-si}" = si ]; return; fi
+    D --title "$2" --yesno "$3" 12 72
+}
+
+# ---------------------------------------------------------------- comprobaciones
+[ -d "$SRC/usr/bin" ] || die "no encuentro la imagen limpia en $SRC (¿arrancaste desde el live?)"
+for c in lsblk sfdisk wipefs partx mkfs.ext4 mkfs.fat blkid grub-install useradd usermod openssl; do
+    command -v "$c" >/dev/null || die "falta el programa $c"
+done
+[ -n "$AUTO" ] || command -v dialog >/dev/null || die "falta dialog"
+[ -f "$SRC/usr/lib/carlos/vmlinuz" ] && [ -f "$SRC/usr/lib/carlos/initrd.gz" ] \
+    || die "la imagen no trae /usr/lib/carlos/vmlinuz e initrd.gz"
+
+EFI=""; [ -d /sys/firmware/efi ] && EFI=1
+FIRM=$([ -n "$EFI" ] && echo UEFI || echo BIOS)
+
+# disco donde esta el live: no se ofrece
+LIVEDISK=""
+if [ -s /run/carlos/medium-dev ]; then
+    md=$(cat /run/carlos/medium-dev)
+    LIVEDISK=$(lsblk -no PKNAME "$md" 2>/dev/null | head -1)
+    [ -n "$LIVEDISK" ] && LIVEDISK=/dev/$LIVEDISK || LIVEDISK=$md
+fi
+
+# ---------------------------------------------------------------- preguntas
+[ -z "$AUTO" ] && D --title "Bienvenido" --msgbox \
+"Este programa instala CarlOS en un disco de esta computadora.
+
+Firmware detectado: $FIRM
+
+Lo que haga se puede BORRAR para siempre: ten un respaldo de lo que te importe.
+Puedes cancelar con Esc en cualquier momento antes de confirmar." 13 72
+
+# disco
+ITEMS=()
+while read -r name size ro type model; do
+    [ "$type" = disk ] || continue
+    [ "$ro" = 1 ] && continue
+    [ "$name" = "$LIVEDISK" ] && continue
+    case "$name" in /dev/loop*|/dev/sr*|/dev/zram*) [ -n "$AUTO" ] || continue;; esac
+    ITEMS+=("$name" "$size ${model:-}")
+done < <(lsblk -dpno NAME,SIZE,RO,TYPE,MODEL)
+[ -n "$AUTO" ] || [ ${#ITEMS[@]} -gt 0 ] || die "no encontre discos donde instalar"
+DISCO=$(ask_menu DISCO "Disco" "¿En que disco instalo CarlOS?" "${ITEMS[@]}")
+[ -b "$DISCO" ] || die "$DISCO no es un disco"
+
+MODO=$(ask_menu MODO "Como instalar" "Disco: $DISCO  ($FIRM)" \
+    completo  "Usar TODO el disco (BORRA todo lo que tiene)" \
+    particion "Usar una particion que ya existe (para convivir con otro sistema)")
+
+PART=""; ESPPART=""
+if [ "$MODO" = particion ]; then
+    ITEMS=()
+    while read -r name size fstype label; do
+        [ "$name" = "$DISCO" ] && continue
+        ITEMS+=("$name" "$size ${fstype:-(vacia)} ${label:-}")
+    done < <(lsblk -pnlo NAME,SIZE,FSTYPE,LABEL "$DISCO")
+    [ -n "$AUTO" ] || [ ${#ITEMS[@]} -gt 0 ] || die "$DISCO no tiene particiones: usa el modo disco completo"
+    PART=$(ask_menu PART "Particion" "Se va a FORMATEAR la que elijas (se borra su contenido):" "${ITEMS[@]}")
+    [ -b "$PART" ] || die "$PART no es una particion"
+    if [ -n "$EFI" ]; then
+        ITEMS=()
+        while read -r name size pt; do
+            [ "$pt" = c12a7328-f81f-11d2-ba4b-00a0c93ec93b ] && ITEMS+=("$name" "$size particion EFI")
+        done < <(lsblk -pnlo NAME,SIZE,PARTTYPE "$DISCO")
+        [ ${#ITEMS[@]} -gt 0 ] || [ -n "$AUTO" ] || die "no hay particion EFI en $DISCO (en UEFI hace falta una)"
+        ESPPART=$(ask_menu ESP "Particion EFI" "Particion EFI que se va a usar (NO se formatea):" "${ITEMS[@]}")
+    fi
+fi
+
+USUARIO=$(ask_input USUARIO "Usuario" "Nombre de tu usuario (minusculas, sin espacios):" carlos)
+[[ "$USUARIO" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "nombre de usuario no valido: $USUARIO"
+[ "$USUARIO" = root ] && die "el usuario no puede ser root"
+while :; do
+    C1=$(ask_pass CLAVE "Contraseña" "Contraseña de $USUARIO (tambien para sudo):")
+    C2=$(ask_pass CLAVE "Contraseña" "Repite la contraseña:")
+    [ -n "$C1" ] && [ "$C1" = "$C2" ] && break
+    [ -n "$AUTO" ] && die "CLAVE vacia"
+    D --msgbox "Las contraseñas no coinciden o estan vacias." 7 50
+done
+EQUIPO=$(ask_input EQUIPO "Equipo" "Nombre del equipo (hostname):" carlos)
+[[ "$EQUIPO" =~ ^[A-Za-z0-9-]{1,63}$ ]] || die "nombre de equipo no valido: $EQUIPO"
+ZONA=$(ask_input ZONA "Zona horaria" "Zona horaria:" America/Mexico_City)
+[ -f "$SRC/usr/share/zoneinfo/$ZONA" ] || [ -n "$AUTO" ] || die "zona horaria desconocida: $ZONA"
+AL=no;  ask_yes AUTOLOGIN "Autologin" "¿Entrar directo al escritorio sin pedir contraseña?" && AL=si
+SWAP_GB=$(ask_input SWAP_GB "Swap" "GB de archivo de intercambio (swap); 0 = sin swap:" 2)
+[[ "$SWAP_GB" =~ ^[0-9]+$ ]] || die "swap no valido: $SWAP_GB"
+
+PONGRUB=si
+if [ "$MODO" = particion ] && [ -z "$EFI" ]; then
+    ask_yes GRUB "Arranque" \
+"¿Instalar GRUB en el MBR de $DISCO?
+
+SI: CarlOS queda en el arranque, pero se REEMPLAZA el arranque que ya tenga el disco.
+NO: no se toca el arranque; al final te doy el bloque para agregar CarlOS a tu GRUB." || PONGRUB=no
+fi
+
+# resumen
+RES="Firmware:   $FIRM
+Disco:      $DISCO
+Modo:       $( [ "$MODO" = completo ] && echo "DISCO COMPLETO (se borra TODO)" || echo "particion $PART (se formatea)" )
+$( [ -n "$ESPPART" ] && echo "EFI:        $ESPPART (no se formatea)" )
+Usuario:    $USUARIO (con sudo)
+Equipo:     $EQUIPO
+Zona:       $ZONA
+Autologin:  $AL
+Swap:       ${SWAP_GB} GB
+GRUB:       $PONGRUB"
+if [ -z "$AUTO" ]; then
+    D --title "Resumen" --yesno "$RES
+
+¿Instalar?" 20 72 || die "cancelado"
+    if [ "$MODO" = completo ]; then
+        W=$(D --title "ULTIMO AVISO" --inputbox \
+            "Se va a BORRAR TODO $DISCO.\n\nEscribe BORRAR (en mayusculas) para continuar:" 11 60)
+        [ "$W" = BORRAR ] || die "cancelado (no escribiste BORRAR)"
+    fi
+    clear
+fi
+echo "$RES" >> "$LOG"
+
+# ---------------------------------------------------------------- instalar
+say "Instalando CarlOS en $DISCO (log: $LOG)"
+for p in $(lsblk -pnlo NAME "$DISCO"); do        # nada del disco debe estar en uso
+    swapoff "$p" 2>/dev/null
+    umount "$p" 2>/dev/null
+done
+
+pn() { # disco numero -> nombre de la particion (sda1, nvme0n1p1, mmcblk0p1, loop0p1)
+    case "$1" in *[0-9]) echo "${1}p$2";; *) echo "$1$2";; esac
+}
+
+if [ "$MODO" = completo ]; then
+    say "Particionando ($FIRM)"
+    run wipefs -a "$DISCO" || die "wipefs fallo"
+    if [ -n "$EFI" ]; then
+        printf 'label: gpt\n,512M,U\n,,L\n' | run sfdisk --wipe always "$DISCO" || die "sfdisk fallo"
+        ESPPART=$(pn "$DISCO" 1); PART=$(pn "$DISCO" 2)
+    else
+        printf 'label: dos\n,,L,*\n' | run sfdisk --wipe always "$DISCO" || die "sfdisk fallo"
+        PART=$(pn "$DISCO" 1)
+    fi
+    # que el kernel relea la tabla (partx es de util-linux: siempre esta)
+    run partx -u "$DISCO" || run blockdev --rereadpt "$DISCO"
+    command -v udevadm >/dev/null && run udevadm settle
+    for p in "$PART" $ESPPART; do
+        for _ in 1 2 3 4 5 6 7 8 9 10; do [ -b "$p" ] && break; sleep 0.5; done
+        # sin udev: crear el nodo a mano con el numero que da el kernel
+        if [ ! -b "$p" ] && [ -r "/sys/class/block/${p##*/}/dev" ]; then
+            IFS=: read -r ma mi < "/sys/class/block/${p##*/}/dev"
+            run mknod "$p" b "$ma" "$mi"
+        fi
+        [ -b "$p" ] || die "no aparecio la particion $p"
+    done
+    if [ -n "$EFI" ]; then
+        say "Formateando EFI ($ESPPART)"
+        run mkfs.fat -F 32 -n CARLOS-EFI "$ESPPART" || die "mkfs.fat fallo"
+    fi
+fi
+
+say "Formateando $PART (ext4)"
+run wipefs -a "$PART"
+run mkfs.ext4 -F -q -L carlos "$PART" || die "mkfs.ext4 fallo"
+UUID=$(blkid -s UUID -o value "$PART")
+[ -n "$UUID" ] || die "no pude leer el UUID de $PART"
+
+mkdir -p "$T"
+run mount "$PART" "$T" || die "no pude montar $PART"
+if [ -n "$ESPPART" ]; then
+    mkdir -p "$T/boot/efi"
+    run mount "$ESPPART" "$T/boot/efi" || die "no pude montar la EFI $ESPPART"
+fi
+
+say "Copiando el sistema (~2 GB, tarda unos minutos)..."
+cp -a "$SRC/." "$T/" 2>>"$LOG" || die "fallo la copia"
+rm -rf "$T/usr/share/carlos/repo"/*.pkg.tar.zst.part 2>/dev/null
+
+say "Kernel e initrd"
+install -Dm644 "$T/usr/lib/carlos/vmlinuz"   "$T/boot/vmlinuz-carlos"
+install -Dm644 "$T/usr/lib/carlos/initrd.gz" "$T/boot/initrd-carlos.gz"
+
+say "Configurando"
+{
+    echo "# /etc/fstab de CarlOS (cinstall)"
+    echo "UUID=$UUID  /  ext4  defaults,noatime  0 1"
+    if [ -n "$ESPPART" ]; then
+        echo "UUID=$(blkid -s UUID -o value "$ESPPART")  /boot/efi  vfat  umask=0077  0 2"
+    fi
+} > "$T/etc/fstab"
+if [ "$SWAP_GB" -gt 0 ]; then
+    LIBRE_MB=$(df -Pm "$T" | awk 'NR==2{print $4}')
+    if [ "$LIBRE_MB" -lt $((SWAP_GB * 1024 + 1024)) ]; then
+        say "no hay espacio para ${SWAP_GB} GB de swap (libres: ${LIBRE_MB} MB): sigo sin swap"
+    else
+        say "Swap de $SWAP_GB GB"
+        if run dd if=/dev/zero of="$T/swapfile" bs=1M count=$((SWAP_GB * 1024)) status=none \
+           && chmod 600 "$T/swapfile" && run mkswap "$T/swapfile"; then
+            echo "/swapfile  none  swap  defaults  0 0" >> "$T/etc/fstab"
+        else
+            rm -f "$T/swapfile"                  # nunca dejar un archivo a medias
+            say "no se pudo crear el swap (sigo sin swap)"
+        fi
+    fi
+fi
+echo "$EQUIPO" > "$T/etc/hostname"
+cat > "$T/etc/hosts" <<EOF
+127.0.0.1  localhost
+::1        localhost
+127.0.1.1  $EQUIPO
+EOF
+[ -f "$T/usr/share/zoneinfo/$ZONA" ] && ln -sf "/usr/share/zoneinfo/$ZONA" "$T/etc/localtime"
+: > "$T/etc/machine-id"                        # se genera en el primer arranque
+mkdir -p "$T/etc/carlos"
+if [ "$AL" = si ]; then echo "$USUARIO" > "$T/etc/carlos/autologin"; else rm -f "$T/etc/carlos/autologin"; fi
+rm -f "$T/etc/sudoers.d/10-carlos-live"        # por si acaso: eso es solo del live
+
+say "Usuario $USUARIO"
+GR=""
+for g in wheel audio video input storage optical network render; do
+    grep -q "^$g:" "$T/etc/group" && GR="$GR${GR:+,}$g"
+done
+run useradd -R "$T" -m -G "$GR" -s /bin/bash "$USUARIO" || die "useradd fallo"
+# hash SHA-512 hecho aqui (no depende del PAM del sistema destino)
+HASH=$(printf '%s' "$C1" | openssl passwd -6 -stdin 2>>"$LOG") || die "openssl no pudo generar el hash"
+run usermod -R "$T" -p "$HASH" "$USUARIO" || die "no pude poner la contraseña"
+unset C1 C2 HASH
+run passwd -R "$T" -l root                     # root bloqueado: se usa sudo
+mkdir -p "$T/etc/sudoers.d"
+echo '%wheel ALL=(ALL:ALL) ALL' > "$T/etc/sudoers.d/10-wheel"
+chmod 440 "$T/etc/sudoers.d/10-wheel"
+
+KARGS="root=UUID=$UUID console=tty0 ${CINSTALL_KARGS:-}"
+GRUBCFG="set timeout=3
+set default=0
+insmod all_video
+insmod part_msdos
+insmod part_gpt
+insmod ext2
+search --no-floppy --fs-uuid --set=root $UUID
+
+menuentry \"CarlOS\" {
+    set gfxpayload=1024x768x32,1024x768,auto
+    linux /boot/vmlinuz-carlos $KARGS quiet
+    initrd /boot/initrd-carlos.gz
+}
+menuentry \"CarlOS (modo seguro de video)\" {
+    set gfxpayload=1024x768x32,1024x768,auto
+    linux /boot/vmlinuz-carlos $KARGS nomodeset
+    initrd /boot/initrd-carlos.gz
+}
+menuentry \"CarlOS (texto, sin escritorio)\" {
+    set gfxpayload=text
+    linux /boot/vmlinuz-carlos $KARGS carlos.text
+    initrd /boot/initrd-carlos.gz
+}
+menuentry \"CarlOS (rescate: root)\" {
+    set gfxpayload=text
+    linux /boot/vmlinuz-carlos $KARGS carlos.root carlos.text
+    initrd /boot/initrd-carlos.gz
+}"
+mkdir -p "$T/boot/grub"
+echo "$GRUBCFG" > "$T/boot/grub/grub.cfg"
+
+if [ "$PONGRUB" = si ]; then
+    if [ -n "$EFI" ]; then
+        say "GRUB (UEFI)"
+        run grub-install --target=x86_64-efi --efi-directory="$T/boot/efi" \
+            --boot-directory="$T/boot" --bootloader-id=CarlOS \
+        || run grub-install --target=x86_64-efi --efi-directory="$T/boot/efi" \
+            --boot-directory="$T/boot" --removable \
+        || die "grub-install (UEFI) fallo"
+    else
+        say "GRUB (BIOS) en $DISCO"
+        run grub-install --target=i386-pc --boot-directory="$T/boot" "$DISCO" \
+            || die "grub-install (BIOS) fallo"
+    fi
+fi
+
+sync
+cleanup
+say "Listo: CarlOS quedo instalado en $PART"
+if [ "$PONGRUB" = no ]; then
+    {
+        echo
+        echo "No toque el arranque. Agrega esto a tu GRUB (por ejemplo en /boot/grub/custom.cfg):"
+        echo
+        echo "menuentry \"CarlOS\" {"
+        echo "    search --no-floppy --fs-uuid --set=root $UUID"
+        echo "    linux /boot/vmlinuz-carlos $KARGS quiet"
+        echo "    initrd /boot/initrd-carlos.gz"
+        echo "}"
+    } | tee -a "$LOG"
+fi
+[ -z "$AUTO" ] && echo && echo "Ya puedes reiniciar (comando: reiniciar) y quitar la USB."
+exit 0

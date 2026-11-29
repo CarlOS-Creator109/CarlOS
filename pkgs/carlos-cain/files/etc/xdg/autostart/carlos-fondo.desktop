@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Fondo de CarlOS
+Exec=/usr/bin/carlos-fondo
+NoDisplay=true
+X-XFCE-Autostart-Override=true

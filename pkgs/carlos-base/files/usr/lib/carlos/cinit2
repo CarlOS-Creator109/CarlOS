@@ -1,0 +1,98 @@
+#!/bin/bash
+# cinit2 - etapa 2 de CarlOS: PID 1 dentro del sistema completo (base Arch).
+# No usa systemd como init: levanta udev, dbus y la red a mano, y entra a
+# Xfce (o LXDE) con autologin de root en tty1. tty2 queda con login normal.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+umask 022
+
+mountpoint -q /proc || mount -t proc  proc  /proc
+mountpoint -q /sys  || mount -t sysfs sysfs /sys
+mountpoint -q /dev  || mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts -o gid=5,mode=620,ptmxmode=666
+mount -t tmpfs  tmpfs  /dev/shm -o mode=1777,nosuid,nodev
+mountpoint -q /run || mount -t tmpfs tmpfs /run -o mode=755,nosuid,nodev   # cinit ya lo monta en el live
+mount -t tmpfs  tmpfs  /tmp     -o mode=1777,nosuid,nodev
+mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null
+mkdir -p /run/dbus /run/lock /run/user/0 /var/log
+chmod 700 /run/user/0
+ln -sf /proc/self/fd /dev/fd 2>/dev/null
+hostname -F /etc/hostname 2>/dev/null || hostname carlos
+
+G='\033[1;92m'; Y='\033[1;93m'; N='\033[0m'
+step() { printf "${G}[cinit2]${N} %s\n" "$*"; }
+
+step "cargando drivers (udev)..."
+/usr/lib/systemd/systemd-udevd --daemon
+udevadm trigger --type=subsystems --action=add
+udevadm trigger --type=devices --action=add
+udevadm settle --timeout=30
+
+# lo del /etc/fstab (sistema instalado: /boot/efi, swap...). En el live esta vacio.
+mount -a 2>/dev/null
+swapon -a 2>/dev/null
+
+step "dbus..."
+[ -s /etc/machine-id ] || dbus-uuidgen --ensure=/etc/machine-id
+dbus-daemon --system --fork
+
+step "red..."
+ip link set lo up
+command -v dhcpcd >/dev/null && dhcpcd -b -q >/dev/null 2>&1
+
+# tty2: login normal, por si el escritorio falla
+( while true; do /usr/bin/setsid -w /sbin/agetty --noclear tty2 linux; sleep 1; done ) &
+
+if grep -qwF carlos.text /proc/cmdline; then
+    step "modo texto (carlos.text): el escritorio no arranca solo, usa 'startx'"
+fi
+
+# ---------------------------------------------------------------- usuario
+#  live (sin root= en la linea del kernel): usuario 'carlos' sin contrasena, sudo
+#     sin contrasena y el instalador en el escritorio. Vive en la RAM.
+#  instalado: entra el usuario de /etc/carlos/autologin; si no hay, pide login.
+#  carlos.root: entrar como root (rescate).
+LIVE=1; grep -qE '(^| )root=' /proc/cmdline && LIVE=""
+AUTOUSER=""
+if grep -qwF carlos.root /proc/cmdline; then
+    AUTOUSER=root
+elif [ -n "$LIVE" ]; then
+    if ! id carlos >/dev/null 2>&1; then
+        step "creando el usuario del live (carlos)..."
+        GR=""
+        for g in wheel audio video input storage optical network render; do
+            getent group "$g" >/dev/null && GR="$GR${GR:+,}$g"
+        done
+        useradd -m -G "$GR" -s /bin/bash -c "CarlOS live" carlos
+        passwd -d carlos >/dev/null
+        if [ -f /usr/share/applications/carlos-instalador.desktop ]; then
+            install -Dm755 -o carlos -g carlos /usr/share/applications/carlos-instalador.desktop \
+                /home/carlos/Desktop/carlos-instalador.desktop
+        fi
+    fi
+    mkdir -p /etc/sudoers.d
+    echo 'carlos ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/10-carlos-live
+    chmod 440 /etc/sudoers.d/10-carlos-live
+    AUTOUSER=carlos
+else
+    [ -s /etc/carlos/autologin ] && AUTOUSER=$(cat /etc/carlos/autologin)
+fi
+[ -n "$AUTOUSER" ] && ! id "$AUTOUSER" >/dev/null 2>&1 && AUTOUSER=""
+
+# /run/user/UID para root y cada usuario normal (XDG_RUNTIME_DIR)
+getent passwd | awk -F: '$3==0 || ($3>=1000 && $3<60000) {print $1}' | while read -r u; do
+    d=/run/user/$(id -u "$u"); mkdir -p "$d" && chown "$u:" "$d" && chmod 700 "$d"
+done
+step "tty1: ${AUTOUSER:-login normal}"
+
+# tty1: autologin; /etc/profile.d/carlos-escritorio.sh lanza el escritorio
+while true; do
+    if [ -n "$AUTOUSER" ]; then
+        /usr/bin/setsid -w /sbin/agetty --autologin "$AUTOUSER" --noclear tty1 linux
+    else
+        /usr/bin/setsid -w /sbin/agetty --noclear tty1 linux
+    fi
+    sleep 1
+done

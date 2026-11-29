@@ -1,0 +1,9 @@
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root TERM=linux
+export PS1='carlos:\w# '
+alias ll='ls -l'
+alias la='ls -la'
+# PID 1 es un script: apagar/reiniciar tiene que ser directo
+alias poweroff='poweroff -f'
+alias reboot='reboot -f'
+alias halt='halt -f'

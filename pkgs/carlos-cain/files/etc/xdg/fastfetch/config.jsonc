@@ -1,0 +1,17 @@
+// fastfetch en CarlOS: el logo es Cain (el mismo de cinfo y del arranque).
+// Para tu propia config: fastfetch --gen-config  (queda en ~/.config/fastfetch/)
+{
+    "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+    "logo": {
+        "type": "file-raw",
+        "source": "/etc/cain/open.ansi",
+        "padding": { "top": 1, "right": 3 }
+    },
+    "modules": [
+        "title", "separator",
+        "os", "kernel", "uptime", "packages", "shell",
+        "display", "de", "wm", "terminal",
+        "cpu", "gpu", "memory", "disk", "localip",
+        "break", "colors"
+    ]
+}

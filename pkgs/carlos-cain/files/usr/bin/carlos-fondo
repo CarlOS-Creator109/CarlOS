@@ -1,0 +1,28 @@
+#!/bin/sh
+# Pone el fondo de Cain: 16:9 o 4:3 segun la pantalla. Lo lanza el autostart.
+D=/usr/share/backgrounds/carlos
+sleep 3
+RES=$(xrandr 2>/dev/null | awk '/\*/{print $1; exit}')
+W=${RES%x*}; H=${RES#*x}
+F=$D/cain-16x9.png
+if [ -n "$H" ] && [ "$H" -gt 0 ] 2>/dev/null && [ $((W * 100 / H)) -lt 150 ]; then
+    F=$D/cain-4x3.png
+fi
+
+if pgrep -x xfdesktop >/dev/null; then
+    # una entrada por cada monitor conectado (xfdesktop usa el nombre de la salida)
+    for out in $(xrandr 2>/dev/null | awk '/ connected/{print $1}') Virtual-1 default 0; do
+        base=/backdrop/screen0/monitor$out/workspace0
+        xfconf-query -c xfce4-desktop -p $base/last-image  -n -t string -s "$F" 2>/dev/null ||
+        xfconf-query -c xfce4-desktop -p $base/last-image  -s "$F"
+        xfconf-query -c xfce4-desktop -p $base/image-style -n -t int -s 5 2>/dev/null ||
+        xfconf-query -c xfce4-desktop -p $base/image-style -s 5
+    done
+    # y las que xfdesktop ya haya creado con otro nombre
+    for p in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep 'last-image$'); do
+        xfconf-query -c xfce4-desktop -p "$p" -s "$F"
+    done
+    xfdesktop --reload 2>/dev/null
+elif command -v pcmanfm >/dev/null; then                   # LXDE
+    pcmanfm --set-wallpaper="$F" --wallpaper-mode=crop
+fi

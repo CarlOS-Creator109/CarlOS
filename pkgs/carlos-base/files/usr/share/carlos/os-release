@@ -1,0 +1,9 @@
+NAME="CarlOS"
+PRETTY_NAME="CarlOS 0.1 (Cain)"
+ID=carlos
+ID_LIKE=arch
+VERSION="0.1 (Cain)"
+VERSION_ID=0.1
+VERSION_CODENAME=cain
+BUILD_ID=rolling
+ANSI_COLOR="1;93"

@@ -1,0 +1,224 @@
+#!/bin/sh
+# cinit - PID 1 de CarlOS (etapa 1, vive en el initramfs con BusyBox)
+#
+#   1. monta /dev /proc /sys y carga los modulos tempranos (si el kernel los necesita)
+#   2. muestra dispositivos, RAM, CPU y a Cain
+#   3. busca carlos.sfs (CD, USB, disco o virtio), lo monta con overlay
+#      y hace switch_root a la etapa 2 (/usr/lib/carlos/cinit2 -> Xfce)
+#
+# Opciones en la linea del kernel:
+#   carlos.shell   quedarse en la terminal de BusyBox (no buscar el sistema)
+#   carlos.text    entrar al sistema completo pero sin escritorio
+#   typems=N       velocidad del texto letra por letra (0 = de golpe)
+#   root=...       sistema INSTALADO en esa particion (fase de instalacion)
+#   carlos.dev=/dev/sdb1   usar ese dispositivo en vez de buscar
+#   carlos.debug   mostrar que dispositivos revisa
+[ -n "$CINIT_TEST" ] || export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root TERM=linux
+
+# CINIT_TEST=1 -> solo para probar el script fuera de QEMU (no monta, no toma la consola)
+if [ -z "$CINIT_TEST" ]; then
+    mount -t devtmpfs devtmpfs /dev
+    # el kernel abre /dev/console antes de que exista /dev: lo reabrimos nosotros
+    exec </dev/console >/dev/console 2>&1
+    mount -t proc  proc  /proc
+    mount -t sysfs sysfs /sys
+    mkdir -p /tmp /run /mnt
+    mount -t tmpfs tmpfs /tmp
+    # modulos tempranos (solo si el kernel los tiene como modulo, p.ej. el de Arch)
+    if [ -f /lib/modules/load.list ]; then
+        while read -r m; do insmod "/lib/modules/$m" 2>/dev/null; done < /lib/modules/load.list
+    fi
+fi
+
+ETC=${CARLOS_ETC:-/etc}
+Y='\033[1;93m'; G='\033[1;92m'; R='\033[1;91m'; N='\033[0m'
+
+pause() { [ -n "$CINIT_TEST" ] || sleep "$1" 2>/dev/null || true; }
+section() { printf "\n${G}-- %s --${N}\n\n" "$1"; }
+# las lineas de dispositivos salen letra por letra (TYPE_MS ms entre letras)
+TYPE_MS=20            # velocidad media; cambiala en el kernel con typems=N (0 = de golpe)
+[ -n "$CINIT_TEST" ] && TYPE_MS=0
+row() {
+    t=$(printf "${Y}%-9s${N} %s" "$1:" "$2")
+    cinfo --type "$TYPE_MS" "$t"
+}
+
+ROOT=""; SHELL_ONLY=""; FORCE_DEV=""; DEBUG=""
+for x in $(cat /proc/cmdline 2>/dev/null); do
+    case "$x" in
+        root=*)        ROOT="${x#root=}";;
+        typems=*)      TYPE_MS="${x#typems=}";;
+        carlos.shell)  SHELL_ONLY=1;;
+        carlos.dev=*)  FORCE_DEV="${x#carlos.dev=}";;
+        carlos.debug)  DEBUG=1;;
+    esac
+done
+
+# ---------------------------------------------------------------- pantalla de arranque
+printf '\033c'
+hostname carlos 2>/dev/null
+
+section "cargando y leyendo dispositivos"
+pause 0.3
+row Teclado "$(cinfo --kbd)"
+row Mouse   "$(cinfo --mouse)"
+row Otros   "$(cinfo --other)"
+
+section "leyendo la ram y el cpu"
+pause 0.3
+row CPU   "$(cinfo --cpu)"
+row GPU   "$(cinfo --gpu)"
+row RAM   "$(cinfo --ram)"
+row Otros "$(cinfo --others)"
+echo
+
+# logo de Cain: abierto -> parpadea -> contento
+H=$(wc -l < "$ETC/cain/open.ansi")
+H=$((H + 0))
+cat "$ETC/cain/open.ansi"
+if [ -z "$CINIT_TEST" ]; then
+    for f in blink open blink open happy; do
+        sleep 0.25
+        printf '\033[%dA' "$H"
+        cat "$ETC/cain/$f.ansi"
+    done
+fi
+printf "\n${G}%s${N}\n\n" "$(cat $ETC/carlos-release)"
+
+[ -n "$CINIT_TEST" ] && exit 0
+
+# ---------------------------------------------------------------- pasar a la etapa 2
+move_and_switch() {          # $1 = raiz nueva montada
+    nr=$1; target=/sbin/init
+    if [ -x "$nr/usr/lib/carlos/cinit2" ]; then target=/usr/lib/carlos/cinit2; fi
+    # si el init del sistema no puede arrancar, PID 1 moriria = kernel panic.
+    # Mejor revisar antes y quedarse en BusyBox.
+    if [ ! -x "$nr$target" ] && [ ! -L "$nr$target" ]; then
+        printf "${R}cinit: %s no tiene %s${N}\n" "$nr" "$target"; return 1
+    fi
+    if [ "$target" = /usr/lib/carlos/cinit2 ] && [ ! -e "$nr/usr/bin/bash" ]; then
+        printf "${R}cinit: el sistema no tiene /usr/bin/bash${N}\n"; return 1
+    fi
+    for m in dev proc sys; do
+        mkdir -p "$nr/$m"
+        mount --move "/$m" "$nr/$m"
+    done
+    exec switch_root "$nr" "$target"
+}
+
+# modo instalado: root=LABEL=carlos / UUID= / /dev/sdXN
+boot_installed() {
+    dev="$ROOT"
+    case "$ROOT" in
+    LABEL=*|UUID=*|PARTUUID=*)
+        n=0; dev=""
+        while [ $n -lt 20 ]; do
+            dev=$(findfs "$ROOT" 2>/dev/null) && [ -n "$dev" ] && break
+            dev=""; sleep 0.5; n=$((n+1))
+        done ;;
+    esac
+    [ -b "$dev" ] || { echo "cinit: no encontre root=$ROOT"; return 1; }
+    mkdir -p /newroot
+    mount "$dev" /newroot || { echo "cinit: no pude montar $dev"; return 1; }
+    printf "${G}iniciando CarlOS desde %s...${N}\n" "$dev"
+    move_and_switch /newroot
+}
+
+# modo live: busca carlos.sfs en cualquier disco/CD/USB
+# Recorre /sys/class/block y SALTA lo que mide 0 (lectora de CD sin disco, lector
+# de tarjetas vacio): leer esos dispositivos en hardware real puede colgarse.
+SFS=""
+dbg() { [ -n "$DEBUG" ] && printf "  [buscar] %s\n" "$*"; }
+try_dev() {                                  # $1 = /dev/xxx
+    d=$1
+    [ -b "$d" ] || return 1
+    # leer un sector: una lectora sin disco falla aqui en silencio (sysfs a veces
+    # reporta tamano aunque no haya disco, y mount llena la pantalla de errores)
+    if ! dd if="$d" of=/dev/null bs=2048 count=1 2>/dev/null; then
+        dbg "${d#/dev/} no se puede leer (sin disco?), lo salto"; return 1
+    fi
+    if [ "$(dd if="$d" bs=4 count=1 2>/dev/null)" = "hsqs" ]; then   # squashfs crudo
+        SFS=$d; return 0
+    fi
+    for t in iso9660 vfat ext4 exfat; do
+        if mount -t $t -o ro "$d" /run/medium 2>/dev/null; then
+            dbg "$d montado como $t"
+            if [ -f /run/medium/carlos/carlos.sfs ]; then
+                SFS=/run/medium/carlos/carlos.sfs; return 0
+            fi
+            umount /run/medium; return 1
+        fi
+    done
+    return 1
+}
+find_medium() {
+    mkdir -p /run/medium
+    if [ -n "$FORCE_DEV" ]; then
+        n=0
+        while [ $n -lt 40 ]; do
+            try_dev "$FORCE_DEV" && return 0
+            sleep 0.5; n=$((n+1))
+        done
+        return 1
+    fi
+    n=0
+    while [ $n -lt 40 ]; do                      # hasta ~20 s (los USB tardan)
+        for sys in /sys/class/block/*; do
+            name=${sys##*/}
+            case "$name" in loop*|ram*|zram*|dm-*|md*|fd*|nbd*) continue;; esac
+            size=$(cat "$sys/size" 2>/dev/null)
+            if [ -z "$size" ] || [ "$size" = 0 ]; then dbg "$name vacio, lo salto"; continue; fi
+            dbg "probando $name ($((size / 2048)) MB)"
+            try_dev "/dev/$name" && return 0
+        done
+        [ $n -eq 0 ] && printf "buscando el sistema de CarlOS"
+        printf "."
+        sleep 0.5; n=$((n+1))
+    done
+    echo
+    return 1
+}
+
+boot_live() {
+    # menos ruido del kernel mientras busca (con carlos.debug se ve todo)
+    [ -n "$DEBUG" ] || dmesg -n 1 2>/dev/null
+    find_medium || { printf "${R}cinit: no encontre carlos.sfs${N}\n"; return 1; }
+    printf "${G}sistema en %s${N}\n" "$SFS"
+    mkdir -p /run/lower /run/rw /newroot
+    if [ -b "$SFS" ]; then
+        mount -t squashfs -o ro "$SFS" /run/lower
+    else
+        mount -t squashfs -o loop,ro "$SFS" /run/lower
+    fi || { printf "${R}cinit: no pude montar el squashfs${N}\n"; return 1; }
+    mount -t tmpfs -o mode=755 tmpfs /run/rw
+    mkdir -p /run/rw/upper /run/rw/work
+    mount -t overlay overlay \
+        -o lowerdir=/run/lower,upperdir=/run/rw/upper,workdir=/run/rw/work /newroot \
+        || { printf "${R}cinit: fallo overlay${N}\n"; return 1; }
+    # el sistema ve la imagen LIMPIA (para el instalador) y que dispositivo es el medio
+    mkdir -p /newroot/run
+    mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /newroot/run
+    mkdir -p /newroot/run/carlos/lower
+    mount --bind /run/lower /newroot/run/carlos/lower
+    case "$SFS" in
+        /run/medium/*) findmnt -no SOURCE /run/medium > /newroot/run/carlos/medium-dev 2>/dev/null \
+                           || awk '$2=="/run/medium"{print $1}' /proc/mounts > /newroot/run/carlos/medium-dev ;;
+        *)             echo "$SFS" > /newroot/run/carlos/medium-dev ;;
+    esac
+    printf "${G}iniciando el escritorio...${N}\n"
+    move_and_switch /newroot
+}
+
+if [ -z "$SHELL_ONLY" ]; then
+    if [ -n "$ROOT" ]; then boot_installed; else boot_live; fi
+    printf "${Y}cinit: me quedo en la terminal de BusyBox${N}\n"
+fi
+printf "escribe ${Y}cinfo${N} para ver el sistema\n\n"
+
+# PID 1 no puede terminar: si la terminal se cierra, abre otra
+while true; do
+    setsid cttyhack sh -l
+    echo "cinit: la terminal termino, abriendo otra..."
+    sleep 1
+done

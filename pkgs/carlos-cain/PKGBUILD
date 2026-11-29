@@ -1,0 +1,17 @@
+# Cain: logo ASCII, fondos de pantalla y el script que los pone
+pkgname=carlos-cain
+pkgver=0.2
+pkgrel=1
+pkgdesc="Cain, la cara de CarlOS: logo ANSI, fondos 16:9 y 4:3"
+arch=(any)
+license=(custom)
+options=(!debug)
+depends=(xorg-xrandr)
+optdepends=('xfdesktop: fondo en Xfce' 'pcmanfm: fondo en LXDE' 'fastfetch: con el logo de Cain')
+
+package() {
+    cp -a "$startdir/files/." "$pkgdir/"
+    install -dm755 "$pkgdir/etc/cain"
+    install -m644 "$startdir"/../../rootfs/etc/cain/*.ansi "$pkgdir/etc/cain/"
+    chmod 755 "$pkgdir/usr/bin/carlos-fondo"
+}

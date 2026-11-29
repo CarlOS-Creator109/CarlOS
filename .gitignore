@@ -1,0 +1,8 @@
+# se generan con ./build.sh
+build/
+pkgs/*/src/
+pkgs/*/pkg/
+*.pkg.tar.zst
+# kernel compilado en la Dell (pesado; se rehace con kernel/dell-build.sh)
+kernel/bzImage
+kernel/modules.tar.gz
