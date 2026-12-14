@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Sonido de CarlOS (PipeWire)
+Exec=/usr/bin/carlos-sonido
+NoDisplay=true
+X-XFCE-Autostart-Override=true

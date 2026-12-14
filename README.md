@@ -26,7 +26,11 @@ Opciones del kernel: `carlos.shell` (quedarse en BusyBox), `carlos.text` (sin es
     ./build.sh sfs                  # instala [carlos] con pacman y crea build/carlos.sfs
     ./build.sh run                  # prueba en QEMU
     ./build.sh iso                  # build/carlos.iso
-    ./build.sh run-iso
+    ./build.sh run-iso      # ISO + disco virtual de 24 GB (para probar cinstall)
+    ./build.sh run-disk     # arrancar lo instalado en ese disco
+
+QEMU: KVM, 2 nucleos, 4 GB, Intel HDA (QAUDIO=pipewire|pa|alsa|none), virtio-vga.
+Cambia con QMEM=, QCPUS=, QDISK=, QDISK_GB=.
 
 Sin `kernel/bzImage` usa el kernel y los modulos de Arch de la Vaio.
 Al cambiar de kernel hay que repetir `initrd` y `sfs` (los modulos van con su version).
@@ -40,6 +44,9 @@ Al cambiar de kernel hay que repetir `initrd` y `sfs` (los modulos van con su ve
     - `cinfo`        el comando cinfo
     - `linux-carlos` kernel de la Dell + modulos (solo si hay kernel/bzImage)
     - `carlos-instalador` cinstall, el instalador
+    - `carlos-csound` CSound: PipeWire + WirePlumber + pavucontrol; arranca con la sesion
+    - `carlos-cnet`   CNet: NetworkManager (nmtui, applet de Wi-Fi), iw, Netsurf
+    - `carlos-cmedia` CMedia: mpv, VLC (+ plugin ffmpeg), ffmpeg, VA-API, gpicview
 - `rootfs/etc/cain/`           logo de Cain (open, blink, happy)
 - `src/cinfo.c`                cinfo (estilo fastfetch, detecta GPU por PCI); `cinfo --cain`: ver CAIN.md
 - `kernel/carlos.fragment`     opciones de kernel encima de la config de Arch
@@ -93,3 +100,14 @@ CarlOS (cinit, cinit2, cinfo, cinstall, scripts y paquetes propios) es software 
 bajo la **GNU GPL version 2 o (a tu eleccion) cualquier version posterior**
 (GPL-2.0-or-later). Ver `LICENSE`. El kernel Linux es GPL-2.0-only; los paquetes de
 Arch Linux conservan cada uno su licencia.
+
+## Idioma y teclado
+
+    carlos-idioma es_MX.UTF-8     # o en_US.UTF-8, es_ES.UTF-8, pt_BR.UTF-8...
+    carlos-teclado latam          # o es, us, br, fr, de, gb
+
+El live viene en es_MX.UTF-8 con teclado latam (cambia con CARLOS_LANG= / CARLOS_KBD=
+al hacer ./build.sh sfs). En GRUB: carlos.lang=... carlos.kbd=... (hay una entrada en
+ingles con teclado US). El instalador pregunta idioma, teclado y los extras (CSound, CNet,
+CMedia), y los DESCARGA al disco antes del primer arranque con pacman -Syu.
+CMedia solo va en el repo [carlos] (REPO_ONLY), no en la ISO: la ISO queda mas ligera.

@@ -1,0 +1,8 @@
+// CNet: sin systemd-logind, polkit no ve la sesion como "activa" y NetworkManager
+// le negaria al usuario conectarse al Wi-Fi. Los del grupo wheel pueden manejar la red.
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 &&
+        subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

@@ -1,12 +1,12 @@
 # cinstall: instalador de CarlOS (texto, con dialog)
 pkgname=carlos-instalador
-pkgver=0.1
+pkgver=0.2
 pkgrel=1
 pkgdesc="Instalador de CarlOS (cinstall)"
 arch=(any)
 license=(GPL-2.0-or-later)
 options=(!debug)
-depends=(bash dialog util-linux e2fsprogs dosfstools grub efibootmgr shadow sudo openssl)
+depends=(bash dialog util-linux e2fsprogs dosfstools grub efibootmgr shadow sudo openssl arch-install-scripts "carlos-base>=0.6")
 
 package() {
     cp -a "$startdir/files/." "$pkgdir/"

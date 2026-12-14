@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# CSound: audio de CarlOS (PipeWire + arranque sin systemd)
+pkgname=carlos-csound
+pkgver=0.1
+pkgrel=1
+pkgdesc="CSound: audio de CarlOS (PipeWire, WirePlumber, ALSA/Pulse y su arranque con la sesion)"
+arch=(any)
+license=(GPL-2.0-or-later)
+options=(!debug)
+depends=(pipewire pipewire-alsa pipewire-pulse wireplumber alsa-utils pavucontrol procps-ng)
+
+package() {
+    cp -a "$startdir/files/." "$pkgdir/"
+    chmod 755 "$pkgdir/usr/bin/carlos-sonido"
+}

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# CNet: red de CarlOS (Wi-Fi, NetworkManager, nmtui, applet) + Netsurf
+pkgname=carlos-cnet
+pkgver=0.1
+pkgrel=1
+pkgdesc="CNet: red de CarlOS (NetworkManager, nmtui, applet de Wi-Fi, iw) y Netsurf"
+arch=(any)
+license=(GPL-2.0-or-later)
+options=(!debug)
+depends=(networkmanager network-manager-applet wpa_supplicant iw wireless-regdb polkit netsurf)
+
+package() {
+    cp -a "$startdir/files/." "$pkgdir/"
+    chmod 750 "$pkgdir/usr/share/polkit-1/rules.d"
+}

@@ -8,10 +8,12 @@
 #   ./build.sh add P...    instala paquetes de Arch en el sysroot ya hecho (ej: add mpv netsurf)
 #   ./build.sh pkgs        compila los paquetes de CarlOS -> build/repo (repo [carlos])
 #   ./build.sh sfs         instala los paquetes [carlos] en el sysroot y crea build/carlos.sfs
+#                          CARLOS_LANG=en_US.UTF-8 CARLOS_KBD=us ./build.sh sfs  -> otro idioma/teclado
 #   ./build.sh initrd      arma build/initrd.gz (BusyBox + cinit + cinfo + modulos tempranos)
-#   ./build.sh run         prueba en QEMU (kernel + initrd + carlos.sfs como disco, 4 GB, -vga virtio)
+#   ./build.sh run         prueba en QEMU (kernel + initrd + carlos.sfs; KVM, 2 nucleos, 4 GB, HDA)
 #   ./build.sh iso         arma build/carlos.iso (GRUB, BIOS+UEFI)
-#   ./build.sh run-iso     prueba la ISO en QEMU
+#   ./build.sh run-iso     prueba la ISO en QEMU (+ disco virtual de 24 GB para cinstall)
+#   ./build.sh run-disk    arranca CarlOS instalado en ese disco virtual
 #   ./build.sh all         initrd + sfs + iso (el sysroot se arma una vez aparte)
 #   ./build.sh release     todo + build/release/carlos-VER/ (ISO, kernel, fuentes, SHA256SUMS)
 #   ./build.sh clean       borra build/ (menos el sysroot)
@@ -26,6 +28,14 @@ STAGE=$B/rootfs
 S=$B/sysroot
 SUDO=${SUDO-sudo}; [ "$(id -u)" = 0 ] && SUDO=""
 QMEM=${QMEM:-4096}
+QCPUS=${QCPUS:-2}                       # nucleos de la VM (el Turion II tiene 2)
+QDISK=${QDISK:-build/disco.img}         # disco virtual para probar cinstall
+QDISK_GB=${QDISK_GB:-24}
+QAUDIO=${QAUDIO:-pipewire}              # pipewire | pa | alsa | none
+CARLOS_LANG=${CARLOS_LANG:-es_MX.UTF-8} # idioma del live
+CARLOS_KBD=${CARLOS_KBD:-es}           # teclado del live
+# van en el repo [carlos] pero NO en la imagen: se bajan al instalar (cinstall) o con pacman
+REPO_ONLY=${REPO_ONLY:-carlos-cmedia}
 
 die() { echo "build.sh: $*" >&2; exit 1; }
 
@@ -56,7 +66,7 @@ modules_root() {         # deja MR: carpeta tal que $MR/lib/modules/$V existe
 
 # ------------------------------------------------------------ pasos
 cmd_deps() {
-    $SUDO pacman -S --needed busybox qemu-system-x86 cpio gcc grub xorriso mtools libisoburn \
+    $SUDO pacman -S --needed busybox qemu-system-x86 qemu-img qemu-ui-gtk qemu-audio-pipewire qemu-audio-pa cpio gcc grub xorriso mtools libisoburn \
         arch-install-scripts squashfs-tools zstd file kmod base-devel
 }
 
@@ -155,14 +165,15 @@ cmd_pkgs() {
 # pacman DENTRO del sysroot, en un espacio de montajes PRIVADO (unshare): el sysroot
 # montado sobre si mismo (pacman lo exige) + arch-chroot. Al salir, el kernel tira esos
 # montajes solo: aunque algo falle, en el sistema de la Vaio no queda nada montado.
-sysroot_pacman() {
+sysroot_chroot() {      # cualquier comando dentro del sysroot
     command -v arch-chroot >/dev/null || die "falta arch-chroot (./build.sh deps)"
     [ -d $S/usr/bin ] || die "no hay sysroot: corre ./build.sh sysroot"
     # shellcheck disable=SC2016
     $SUDO unshare --mount --propagation private sh -c \
-        'R=$1; shift; mount --bind "$R" "$R" && exec arch-chroot "$R" pacman "$@"' \
+        'R=$1; shift; mount --bind "$R" "$R" && exec arch-chroot "$R" "$@"' \
         sh "$(realpath $S)" "$@"
 }
+sysroot_pacman() { sysroot_chroot pacman "$@"; }
 
 cmd_add() {
     [ $# -gt 0 ] || die "uso: ./build.sh add paquete [paquete...]"
@@ -216,9 +227,26 @@ cmd_sfs() {
     $SUDO rm -f $S/usr/local/bin/{apagar,reiniciar,carlos-fondo,cinfo} $S/root/.bash_profile
 
     echo "== instalando paquetes de CarlOS con pacman =="
-    PK=$(cd $B/repo && ls *.pkg.tar.zst | grep -v -- '-debug-' | sed 's|^|/usr/share/carlos/repo/|')
+    PK=""
+    for f in $(cd $B/repo && ls *.pkg.tar.zst | grep -v -- '-debug-'); do
+        n=$(bsdtar -xOf "$B/repo/$f" .PKGINFO 2>/dev/null | sed -n 's/^pkgname = //p')
+        case " $REPO_ONLY " in *" $n "*) continue ;; esac     # solo repo, no imagen
+        PK="$PK /usr/share/carlos/repo/$f"
+    done
     # shellcheck disable=SC2086
     sysroot_pacman -U --noconfirm --needed --overwrite '*' $PACMAN_EXTRA $PK
+
+    # lo que es "solo repo" no se queda en la imagen (si un sfs viejo lo habia metido)
+    for n in $REPO_ONLY; do
+        if pacman -r $S -Qq "$n" >/dev/null 2>&1; then
+            echo "== $n: solo va en el repo, lo saco de la imagen =="
+            sysroot_pacman -Rns --noconfirm "$n" || true
+        fi
+    done
+
+    echo "== idioma $CARLOS_LANG, teclado $CARLOS_KBD (del live) =="
+    sysroot_chroot carlos-idioma  -r / "$CARLOS_LANG" >/dev/null
+    sysroot_chroot carlos-teclado -r / "$CARLOS_KBD"
 
     $SUDO mkdir -p $S/etc/carlos
     [ -f $S/.carlos-desktop ] && $SUDO cp $S/.carlos-desktop $S/etc/carlos/desktop
@@ -318,20 +346,42 @@ cmd_release() {
     echo "  gh release create v$VER $R/* --title \"CarlOS $VER (Cain)\" --notes-file $R/NOTAS.md"
 }
 
-qemu_accel() { [ -w /dev/kvm ] && echo "-enable-kvm -cpu host" || echo "-accel tcg"; }
+qemu_accel() {
+    if [ -w /dev/kvm ]; then echo "-enable-kvm -cpu host"
+    else echo "AVISO: sin acceso a /dev/kvm: QEMU va a ir MUY lento (sudo usermod -aG kvm $USER)" >&2
+         echo "-accel tcg"; fi
+}
+
+qemu_disk() {          # crea el disco de 24 GB la primera vez (qcow2: crece segun se usa)
+    if [ ! -f "$QDISK" ]; then
+        command -v qemu-img >/dev/null || die "falta qemu-img (paquete qemu-img)"
+        mkdir -p "$(dirname "$QDISK")"
+        qemu-img create -q -f qcow2 "$QDISK" "${QDISK_GB}G"
+        echo "== disco virtual nuevo: $QDISK (${QDISK_GB} GB, crece segun se usa) =="
+    fi
+}
+
+# lo comun a run / run-iso / run-disk: KVM, 2 nucleos, 4 GB, Intel HDA, virtio-vga, tablet USB
+qemu_base() {
+    QARGS=( $(qemu_accel) -smp "$QCPUS" -m "$QMEM" -vga virtio -usb -device usb-tablet )
+    if [ "$QAUDIO" != none ]; then
+        QARGS+=( -audiodev "$QAUDIO,id=snd0" -device intel-hda -device hda-duplex,audiodev=snd0 )
+    fi
+}
 
 cmd_run() {
     [ -f $B/initrd.gz ] || cmd_initrd
-    kernel_detect
-    DISK=""
-    [ -f $B/carlos.sfs ] && DISK="-drive file=$B/carlos.sfs,format=raw,if=virtio,readonly=on"
-    [ -n "$DISK" ] || echo "AVISO: no hay $B/carlos.sfs; arranca solo la terminal de BusyBox"
+    kernel_detect; qemu_base; qemu_disk
+    DISK=()
+    [ -f $B/carlos.sfs ] && DISK=( -drive "file=$B/carlos.sfs,format=raw,if=virtio,readonly=on" )
+    [ ${#DISK[@]} -gt 0 ] || echo "AVISO: no hay $B/carlos.sfs; arranca solo la terminal de BusyBox"
+    DISK+=( -drive "file=$QDISK,format=qcow2,if=virtio" )
     if [ -n "$SERIAL" ]; then
-        qemu-system-x86_64 $(qemu_accel) -m $QMEM -kernel "$K" -initrd $B/initrd.gz $DISK \
+        qemu-system-x86_64 "${QARGS[@]}" -kernel "$K" -initrd $B/initrd.gz "${DISK[@]}" \
             -append "console=ttyS0 $APPEND" -nographic
     else
-        qemu-system-x86_64 $(qemu_accel) -m $QMEM -kernel "$K" -initrd $B/initrd.gz $DISK \
-            -vga virtio -usb -device usb-tablet -append "console=tty0 $APPEND"
+        qemu-system-x86_64 "${QARGS[@]}" -kernel "$K" -initrd $B/initrd.gz "${DISK[@]}" \
+            -append "console=tty0 $APPEND"
     fi
 }
 
@@ -352,10 +402,17 @@ cmd_iso() {
     echo "== listo: $B/carlos.iso ($(du -h $B/carlos.iso | cut -f1)) =="
 }
 
-cmd_run_iso() {
+cmd_run_iso() {           # live desde la ISO + disco virtual de 24 GB para instalar
     [ -f $B/carlos.iso ] || cmd_iso
-    qemu-system-x86_64 $(qemu_accel) -m $QMEM -cdrom $B/carlos.iso -boot d \
-        -vga virtio -usb -device usb-tablet
+    qemu_base; qemu_disk
+    qemu-system-x86_64 "${QARGS[@]}" -cdrom $B/carlos.iso \
+        -drive "file=$QDISK,format=qcow2,if=virtio" -boot d
+}
+
+cmd_run_disk() {          # arrancar lo que cinstall dejo en el disco virtual
+    [ -f "$QDISK" ] || die "no hay $QDISK: instala primero con ./build.sh run-iso"
+    qemu_base
+    qemu-system-x86_64 "${QARGS[@]}" -drive "file=$QDISK,format=qcow2,if=virtio" -boot c
 }
 
 case "${1:-help}" in
@@ -368,9 +425,10 @@ case "${1:-help}" in
     run)     cmd_run ;;
     iso)     cmd_iso ;;
     run-iso) cmd_run_iso ;;
+    run-disk) cmd_run_disk ;;
     all)     cmd_initrd; cmd_sfs; cmd_iso ;;
     release) cmd_release ;;
     clean)   findmnt -rn -o TARGET | grep -qF "$(realpath -m $S)" && die "hay montajes en $S: sudo umount -R $S"
              rm -rf $B/rootfs $B/iso $B/kmods $B/initrd.gz $B/carlos.sfs $B/carlos.iso $B/cinfo ;;
-    *)       sed -n '2,23p' "$0" ;;
+    *)       sed -n '2,25p' "$0" ;;
 esac

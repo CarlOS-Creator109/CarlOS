@@ -1,0 +1,690 @@
+CONFIG_CC_CAN_LINK_STATIC debian=y repo=sin definir
+CONFIG_USELIB debian=y repo=sin definir
+CONFIG_IRQ_MSI_IOMMU debian=y repo=sin definir
+CONFIG_GENERIC_TIME_VSYSCALL debian=y repo=sin definir
+CONFIG_PREEMPT_VOLUNTARY debian=y repo=sin definir
+CONFIG_PROC_PID_CPUSET debian=y repo=sin definir
+CONFIG_EXPERT debian=y repo=n
+CONFIG_SYSFS_SYSCALL debian=y repo=n
+CONFIG_KALLSYMS_ABSOLUTE_PERCPU debian=y repo=sin definir
+CONFIG_HAVE_IMA_KEXEC debian=y repo=sin definir
+CONFIG_X86_64_SMP debian=y repo=sin definir
+CONFIG_CC_HAS_SANE_STACKPROTECTOR debian=y repo=sin definir
+CONFIG_XEN_PVHVM debian=y repo=sin definir
+CONFIG_XEN_PVHVM_SMP debian=y repo=sin definir
+CONFIG_XEN_SAVE_RESTORE debian=y repo=sin definir
+CONFIG_GENERIC_CPU debian=y repo=sin definir
+CONFIG_X86_CMPXCHG64 debian=y repo=sin definir
+CONFIG_GART_IOMMU debian=y repo=n
+CONFIG_PERF_EVENTS_AMD_UNCORE debian=y repo=m
+CONFIG_X86_MSR debian=m repo=y
+CONFIG_X86_CPUID debian=m repo=y
+CONFIG_X86_5LEVEL debian=y repo=sin definir
+CONFIG_X86_INTEL_TSX_MODE_OFF debian=y repo=n
+CONFIG_HZ_250 debian=y repo=n
+CONFIG_DYNAMIC_MEMORY_LAYOUT debian=y repo=sin definir
+CONFIG_LEGACY_VSYSCALL_NONE debian=y repo=n
+CONFIG_LIVEPATCH debian=y repo=n
+CONFIG_PREFIX_SYMBOLS debian=y repo=sin definir
+CONFIG_PM_ADVANCED_DEBUG debian=y repo=n
+CONFIG_ACPI_EC_DEBUGFS debian=y repo=m
+CONFIG_ACPI_AC debian=m repo=y
+CONFIG_ACPI_BATTERY debian=m repo=y
+CONFIG_ACPI_BUTTON debian=m repo=y
+CONFIG_ACPI_FAN debian=m repo=y
+CONFIG_ACPI_PLATFORM_PROFILE debian=m repo=y
+CONFIG_ACPI_EXTLOG debian=y repo=m
+CONFIG_CPU_FREQ_GOV_POWERSAVE debian=m repo=y
+CONFIG_CPU_FREQ_GOV_USERSPACE debian=m repo=y
+CONFIG_CPU_FREQ_GOV_ONDEMAND debian=m repo=y
+CONFIG_CPU_FREQ_GOV_CONSERVATIVE debian=m repo=y
+CONFIG_X86_SPEEDSTEP_CENTRINO debian=m repo=n
+CONFIG_HALTPOLL_CPUIDLE debian=y repo=m
+CONFIG_X86_X32_DISABLED debian=y repo=sin definir
+CONFIG_KVM_XFER_TO_GUEST_WORK debian=y repo=sin definir
+CONFIG_KVM_GENERIC_MMU_NOTIFIER debian=y repo=sin definir
+CONFIG_KVM_PRIVATE_MEM debian=y repo=sin definir
+CONFIG_KVM_GENERIC_PRIVATE_MEM debian=y repo=sin definir
+CONFIG_HAVE_KVM_ARCH_GMEM_PREPARE debian=y repo=sin definir
+CONFIG_AS_AVX512 debian=y repo=sin definir
+CONFIG_AS_SHA1_NI debian=y repo=sin definir
+CONFIG_AS_SHA256_NI debian=y repo=sin definir
+CONFIG_AS_TPAUSE debian=y repo=sin definir
+CONFIG_AS_GFNI debian=y repo=sin definir
+CONFIG_AS_VAES debian=y repo=sin definir
+CONFIG_AS_VPCLMULQDQ debian=y repo=sin definir
+CONFIG_HAVE_ARCH_STACKLEAK debian=y repo=sin definir
+CONFIG_ARCH_SUPPORTS_CFI_CLANG debian=y repo=sin definir
+CONFIG_MODVERSIONS debian=y repo=n
+CONFIG_ASM_MODVERSIONS debian=y repo=sin definir
+CONFIG_MODULE_SIG_SHA256 debian=y repo=n
+CONFIG_MODULE_COMPRESS_XZ debian=y repo=n
+CONFIG_ACORN_PARTITION debian=y repo=n
+CONFIG_ACORN_PARTITION_ICS debian=y repo=sin definir
+CONFIG_ACORN_PARTITION_RISCIX debian=y repo=sin definir
+CONFIG_OSF_PARTITION debian=y repo=n
+CONFIG_AMIGA_PARTITION debian=y repo=n
+CONFIG_ATARI_PARTITION debian=y repo=n
+CONFIG_UNIXWARE_DISKLABEL debian=y repo=n
+CONFIG_SGI_PARTITION debian=y repo=n
+CONFIG_ULTRIX_PARTITION debian=y repo=n
+CONFIG_SUN_PARTITION debian=y repo=n
+CONFIG_BLK_MQ_PCI debian=y repo=sin definir
+CONFIG_BLK_MQ_VIRTIO debian=y repo=sin definir
+CONFIG_MQ_IOSCHED_KYBER debian=m repo=y
+CONFIG_IOSCHED_BFQ debian=m repo=y
+CONFIG_BINFMT_MISC debian=m repo=y
+CONFIG_ZPOOL debian=y repo=sin definir
+CONFIG_ZSWAP_COMPRESSOR_DEFAULT_LZO debian=y repo=n
+CONFIG_ZSWAP_ZPOOL_DEFAULT_ZSMALLOC debian=y repo=sin definir
+CONFIG_ZBUD debian=y repo=sin definir
+CONFIG_SLUB_CPU_PARTIAL debian=y repo=sin definir
+CONFIG_HAVE_BOOTMEM_INFO_NODE debian=y repo=sin definir
+CONFIG_ARCH_ENABLE_MEMORY_HOTREMOVE debian=y repo=sin definir
+CONFIG_MEMORY_BALLOON debian=y repo=sin definir
+CONFIG_BALLOON_COMPACTION debian=y repo=sin definir
+CONFIG_ARCH_ENABLE_THP_MIGRATION debian=y repo=sin definir
+CONFIG_DEFERRED_STRUCT_PAGE_INIT debian=y repo=n
+CONFIG_ARCH_HAS_PTE_DEVMAP debian=y repo=sin definir
+CONFIG_ARCH_HAS_ZONE_DMA_SET debian=y repo=sin definir
+CONFIG_NUMA_EMU debian=y repo=n
+CONFIG_TCP_SIGPOOL debian=y repo=sin definir
+CONFIG_IPV6_MIP6 debian=y repo=m
+CONFIG_NETFILTER_NETLINK debian=m repo=y
+CONFIG_NF_CT_PROTO_DCCP debian=y repo=sin definir
+CONFIG_NF_CT_PROTO_UDPLITE debian=y repo=sin definir
+CONFIG_IP_DCCP debian=m repo=sin definir
+CONFIG_INET_DCCP_DIAG debian=m repo=sin definir
+CONFIG_IP_DCCP_CCID3 debian=y repo=sin definir
+CONFIG_IP_DCCP_TFRC_LIB debian=y repo=sin definir
+CONFIG_SCTP_DEFAULT_COOKIE_HMAC_SHA1 debian=y repo=sin definir
+CONFIG_SCTP_COOKIE_HMAC_MD5 debian=y repo=sin definir
+CONFIG_SCTP_COOKIE_HMAC_SHA1 debian=y repo=sin definir
+CONFIG_ATM_CLIP debian=m repo=sin definir
+CONFIG_ATM_LANE debian=m repo=sin definir
+CONFIG_ATM_MPOA debian=m repo=sin definir
+CONFIG_ATALK debian=m repo=sin definir
+CONFIG_LAPB debian=m repo=n
+CONFIG_BATMAN_ADV_NC debian=y repo=sin definir
+CONFIG_OPENVSWITCH_GRE debian=m repo=sin definir
+CONFIG_OPENVSWITCH_VXLAN debian=m repo=sin definir
+CONFIG_OPENVSWITCH_GENEVE debian=m repo=sin definir
+CONFIG_NET_MPLS_GSO debian=y repo=m
+CONFIG_NET_DROP_MONITOR debian=m repo=y
+CONFIG_HAMRADIO debian=y repo=sin definir
+CONFIG_AX25 debian=m repo=sin definir
+CONFIG_AX25_DAMA_SLAVE debian=y repo=sin definir
+CONFIG_NETROM debian=m repo=sin definir
+CONFIG_ROSE debian=m repo=sin definir
+CONFIG_MKISS debian=m repo=sin definir
+CONFIG_6PACK debian=m repo=sin definir
+CONFIG_BPQETHER debian=m repo=sin definir
+CONFIG_BAYCOM_SER_FDX debian=m repo=sin definir
+CONFIG_BAYCOM_SER_HDX debian=m repo=sin definir
+CONFIG_BAYCOM_PAR debian=m repo=sin definir
+CONFIG_YAM debian=m repo=sin definir
+CONFIG_BT_HCIDTL1 debian=m repo=sin definir
+CONFIG_BT_HCIBT3C debian=m repo=sin definir
+CONFIG_BT_HCIBLUECARD debian=m repo=sin definir
+CONFIG_WEXT_SPY debian=y repo=sin definir
+CONFIG_CFG80211_WEXT_EXPORT debian=y repo=sin definir
+CONFIG_LIB80211 debian=m repo=sin definir
+CONFIG_LIB80211_CRYPT_WEP debian=m repo=sin definir
+CONFIG_LIB80211_CRYPT_CCMP debian=m repo=sin definir
+CONFIG_LIB80211_CRYPT_TKIP debian=m repo=sin definir
+CONFIG_PCIEAER_CXL debian=y repo=sin definir
+CONFIG_PCI_REALLOC_ENABLE_AUTO debian=y repo=n
+CONFIG_PCI_STUB debian=m repo=y
+CONFIG_PCIE_BUS_DEFAULT debian=y repo=sin definir
+CONFIG_CXL_BUS debian=y repo=m
+CONFIG_CXL_PORT debian=y repo=m
+CONFIG_I82092 debian=m repo=sin definir
+CONFIG_FW_LOADER_USER_HELPER debian=y repo=n
+CONFIG_REGMAP_SPI debian=m repo=y
+CONFIG_GOOGLE_SMI debian=m repo=n
+CONFIG_GOOGLE_COREBOOT_TABLE debian=y repo=m
+CONFIG_GOOGLE_FRAMEBUFFER_COREBOOT debian=y repo=m
+CONFIG_EFI_VARS_PSTORE debian=m repo=y
+CONFIG_RESET_ATTACK_MITIGATION debian=y repo=n
+CONFIG_MTD_REDBOOT_PARTS debian=m repo=n
+CONFIG_MTD_BLOCK_RO debian=m repo=n
+CONFIG_FTL debian=m repo=n
+CONFIG_NFTL debian=m repo=n
+CONFIG_NFTL_RW debian=y repo=sin definir
+CONFIG_INFTL debian=m repo=n
+CONFIG_RFD_FTL debian=m repo=n
+CONFIG_SSFDC debian=m repo=n
+CONFIG_MTD_OOPS debian=m repo=n
+CONFIG_MTD_SWAP debian=m repo=n
+CONFIG_MTD_CFI debian=m repo=n
+CONFIG_MTD_JEDECPROBE debian=m repo=n
+CONFIG_MTD_GEN_PROBE debian=m repo=sin definir
+CONFIG_MTD_CFI_INTELEXT debian=m repo=sin definir
+CONFIG_MTD_CFI_AMDSTD debian=m repo=sin definir
+CONFIG_MTD_CFI_STAA debian=m repo=sin definir
+CONFIG_MTD_CFI_UTIL debian=m repo=sin definir
+CONFIG_MTD_RAM debian=m repo=n
+CONFIG_MTD_ABSENT debian=m repo=n
+CONFIG_MTD_COMPLEX_MAPPINGS debian=y repo=n
+CONFIG_MTD_PHYSMAP debian=m repo=n
+CONFIG_MTD_SBC_GXX debian=m repo=sin definir
+CONFIG_MTD_NETtel debian=m repo=sin definir
+CONFIG_MTD_PCI debian=m repo=sin definir
+CONFIG_MTD_PCMCIA debian=m repo=sin definir
+CONFIG_MTD_PLATRAM debian=m repo=n
+CONFIG_MTD_DATAFLASH debian=m repo=n
+CONFIG_MTD_SST25L debian=m repo=n
+CONFIG_MTD_SLRAM debian=m repo=n
+CONFIG_MTD_ONENAND debian=m repo=n
+CONFIG_MTD_ONENAND_VERIFY_WRITE debian=y repo=sin definir
+CONFIG_MTD_ONENAND_2X_PROGRAM debian=y repo=sin definir
+CONFIG_MTD_NAND_CAFE debian=m repo=n
+CONFIG_MTD_SM_COMMON debian=m repo=sin definir
+CONFIG_MTD_NAND_RICOH debian=m repo=n
+CONFIG_MTD_NAND_DISKONCHIP debian=m repo=n
+CONFIG_MTD_LPDDR debian=m repo=n
+CONFIG_MTD_QINFO_PROBE debian=m repo=sin definir
+CONFIG_MTD_UBI_BLOCK debian=y repo=n
+CONFIG_CDROM debian=m repo=y
+CONFIG_ZRAM_DEF_COMP_LZ4 debian=y repo=n
+CONFIG_BLK_DEV_LOOP debian=m repo=y
+CONFIG_VIRTIO_BLK debian=m repo=y
+CONFIG_IBM_ASM debian=m repo=sin definir
+CONFIG_SENSORS_APDS990X debian=m repo=sin definir
+CONFIG_EEPROM_AT25 debian=m repo=n
+CONFIG_SCSI_MOD debian=m repo=y
+CONFIG_SCSI_COMMON debian=m repo=y
+CONFIG_SCSI debian=m repo=y
+CONFIG_BLK_DEV_SD debian=m repo=y
+CONFIG_BLK_DEV_SR debian=m repo=y
+CONFIG_SCSI_VIRTIO debian=m repo=y
+CONFIG_ATA debian=m repo=y
+CONFIG_SATA_AHCI debian=m repo=y
+CONFIG_ATA_PIIX debian=m repo=y
+CONFIG_ATA_GENERIC debian=m repo=y
+CONFIG_MAC_EMUMOUSEBTN debian=y repo=m
+CONFIG_ARCNET debian=m repo=n
+CONFIG_ARCNET_1201 debian=m repo=sin definir
+CONFIG_ARCNET_1051 debian=m repo=sin definir
+CONFIG_ARCNET_RAW debian=m repo=sin definir
+CONFIG_ARCNET_CAP debian=m repo=sin definir
+CONFIG_ARCNET_COM90xx debian=m repo=sin definir
+CONFIG_ARCNET_COM90xxIO debian=m repo=sin definir
+CONFIG_ARCNET_RIM_I debian=m repo=sin definir
+CONFIG_ARCNET_COM20020 debian=m repo=sin definir
+CONFIG_ARCNET_COM20020_PCI debian=m repo=sin definir
+CONFIG_ARCNET_COM20020_CS debian=m repo=sin definir
+CONFIG_ATM_DUMMY debian=m repo=sin definir
+CONFIG_ATM_TCP debian=m repo=sin definir
+CONFIG_ATM_LANAI debian=m repo=sin definir
+CONFIG_ATM_ENI debian=m repo=sin definir
+CONFIG_ATM_NICSTAR debian=m repo=sin definir
+CONFIG_ATM_NICSTAR_USE_SUNI debian=y repo=sin definir
+CONFIG_ATM_NICSTAR_USE_IDT77105 debian=y repo=sin definir
+CONFIG_ATM_IDT77252 debian=m repo=sin definir
+CONFIG_ATM_IDT77252_USE_SUNI debian=y repo=sin definir
+CONFIG_ATM_IA debian=m repo=sin definir
+CONFIG_ATM_FORE200E debian=m repo=sin definir
+CONFIG_ATM_HE debian=m repo=sin definir
+CONFIG_ATM_HE_USE_SUNI debian=y repo=sin definir
+CONFIG_PCMCIA_3C574 debian=m repo=sin definir
+CONFIG_PCMCIA_3C589 debian=m repo=sin definir
+CONFIG_NET_VENDOR_ALTEON debian=y repo=sin definir
+CONFIG_ACENIC debian=m repo=sin definir
+CONFIG_PCMCIA_NMCLAN debian=m repo=sin definir
+CONFIG_PCMCIA_XIRCOM debian=m repo=sin definir
+CONFIG_NET_VENDOR_FUJITSU debian=y repo=sin definir
+CONFIG_PCMCIA_FMVJ18X debian=m repo=sin definir
+CONFIG_IXGBE_IPSEC debian=y repo=n
+CONFIG_NET_VENDOR_NETERION debian=y repo=sin definir
+CONFIG_S2IO debian=m repo=sin definir
+CONFIG_PCMCIA_AXNET debian=m repo=sin definir
+CONFIG_NET_VENDOR_PACKET_ENGINES debian=y repo=sin definir
+CONFIG_HAMACHI debian=m repo=sin definir
+CONFIG_YELLOWFIN debian=m repo=sin definir
+CONFIG_PCMCIA_SMC91C92 debian=m repo=sin definir
+CONFIG_FDDI debian=y repo=m
+CONFIG_HIPPI debian=y repo=sin definir
+CONFIG_ROADRUNNER debian=m repo=sin definir
+CONFIG_ROCKCHIP_PHY debian=m repo=n
+CONFIG_CAN_EMS_PCMCIA debian=m repo=n
+CONFIG_MDIO_DEVICE debian=m repo=sin definir
+CONFIG_MDIO_BUS debian=m repo=sin definir
+CONFIG_MDIO_DEVRES debian=m repo=sin definir
+CONFIG_WAN debian=y repo=n
+CONFIG_HDLC debian=m repo=sin definir
+CONFIG_HDLC_RAW debian=m repo=sin definir
+CONFIG_HDLC_RAW_ETH debian=m repo=sin definir
+CONFIG_HDLC_CISCO debian=m repo=sin definir
+CONFIG_HDLC_FR debian=m repo=sin definir
+CONFIG_HDLC_PPP debian=m repo=sin definir
+CONFIG_PCI200SYN debian=m repo=sin definir
+CONFIG_WANXL debian=m repo=sin definir
+CONFIG_FARSYNC debian=m repo=sin definir
+CONFIG_ISDN debian=y repo=sin definir
+CONFIG_ISDN_CAPI debian=y repo=sin definir
+CONFIG_MISDN debian=m repo=sin definir
+CONFIG_MISDN_DSP debian=m repo=sin definir
+CONFIG_MISDN_L1OIP debian=m repo=sin definir
+CONFIG_MISDN_HFCPCI debian=m repo=sin definir
+CONFIG_MISDN_HFCMULTI debian=m repo=sin definir
+CONFIG_MISDN_HFCUSB debian=m repo=sin definir
+CONFIG_MISDN_AVMFRITZ debian=m repo=sin definir
+CONFIG_MISDN_SPEEDFAX debian=m repo=sin definir
+CONFIG_MISDN_INFINEON debian=m repo=sin definir
+CONFIG_MISDN_W6692 debian=m repo=sin definir
+CONFIG_MISDN_IPAC debian=m repo=sin definir
+CONFIG_MISDN_ISAR debian=m repo=sin definir
+CONFIG_INPUT_MOUSEDEV debian=y repo=m
+CONFIG_INPUT_EVDEV debian=m repo=y
+CONFIG_INPUT_XEN_KBDDEV_FRONTEND debian=y repo=m
+CONFIG_SERIO_CT82C710 debian=m repo=sin definir
+CONFIG_SERIAL_8250_DW debian=y repo=m
+CONFIG_SERIAL_8250_MID debian=y repo=m
+CONFIG_SERIAL_8250_PERICOM debian=y repo=m
+CONFIG_IPWIRELESS debian=m repo=sin definir
+CONFIG_TTY_PRINTK debian=m repo=sin definir
+CONFIG_APPLICOM debian=m repo=sin definir
+CONFIG_MWAVE debian=m repo=sin definir
+CONFIG_NVRAM debian=m repo=y
+CONFIG_HPET_MMAP debian=y repo=n
+CONFIG_HPET_MMAP_DEFAULT debian=y repo=sin definir
+CONFIG_I2C_CCGX_UCSI debian=m repo=y
+CONFIG_I2C_AMD756_S4882 debian=m repo=sin definir
+CONFIG_I2C_NFORCE2_S4985 debian=m repo=sin definir
+CONFIG_I2C_DESIGNWARE_PCI debian=m repo=y
+CONFIG_SPI_SPIDEV debian=y repo=m
+CONFIG_PPS debian=y repo=m
+CONFIG_PTP_1588_CLOCK debian=y repo=m
+CONFIG_PTP_1588_CLOCK_OPTIONAL debian=y repo=m
+CONFIG_PINCTRL_BROXTON debian=y repo=m
+CONFIG_PINCTRL_CANNONLAKE debian=y repo=m
+CONFIG_PINCTRL_CEDARFORK debian=y repo=m
+CONFIG_PINCTRL_DENVERTON debian=y repo=m
+CONFIG_PINCTRL_GEMINILAKE debian=y repo=m
+CONFIG_PINCTRL_ICELAKE debian=y repo=m
+CONFIG_PINCTRL_LEWISBURG debian=y repo=m
+CONFIG_PINCTRL_SUNRISEPOINT debian=y repo=m
+CONFIG_PINCTRL_TIGERLAKE debian=y repo=m
+CONFIG_GPIO_SYSFS debian=y repo=sin definir
+CONFIG_W1_SLAVE_DS2408_READBACK debian=y repo=n
+CONFIG_THERMAL_STATISTICS debian=y repo=n
+CONFIG_WATCHDOG_CORE debian=m repo=y
+CONFIG_WATCHDOG_HRTIMER_PRETIMEOUT debian=y repo=n
+CONFIG_WATCHDOG_PRETIMEOUT_GOV_PANIC debian=m repo=y
+CONFIG_WATCHDOG_PRETIMEOUT_DEFAULT_GOV_NOOP debian=y repo=n
+CONFIG_ITCO_VENDOR_SUPPORT debian=y repo=sin definir
+CONFIG_CPU5_WDT debian=m repo=sin definir
+CONFIG_MACHZ_WDT debian=m repo=sin definir
+CONFIG_RC_CORE debian=m repo=y
+CONFIG_MEDIA_SUBDRV_AUTOSELECT debian=y repo=n
+CONFIG_MEDIA_SDR_SUPPORT debian=y repo=n
+CONFIG_USB_AIRSPY debian=m repo=sin definir
+CONFIG_USB_HACKRF debian=m repo=sin definir
+CONFIG_USB_MSI2500 debian=m repo=sin definir
+CONFIG_VIDEO_FB_IVTV debian=m repo=n
+CONFIG_VIDEO_VIA_CAMERA debian=m repo=sin definir
+CONFIG_DVB_RTL2832_SDR debian=m repo=sin definir
+CONFIG_AGP_AMD64 debian=y repo=m
+CONFIG_AGP_INTEL debian=y repo=m
+CONFIG_AGP_SIS debian=y repo=m
+CONFIG_AGP_VIA debian=y repo=m
+CONFIG_INTEL_GTT debian=y repo=m
+CONFIG_DRM debian=m repo=y
+CONFIG_DRM_KMS_HELPER debian=m repo=y
+CONFIG_DRM_GEM_SHMEM_HELPER debian=m repo=y
+CONFIG_DRM_I2C_CH7006 debian=m repo=sin definir
+CONFIG_DRM_I2C_SIL164 debian=m repo=sin definir
+CONFIG_DRM_NOUVEAU_GSP_DEFAULT debian=y repo=sin definir
+CONFIG_FB_HECUBA debian=m repo=sin definir
+CONFIG_FB_SVGALIB debian=m repo=sin definir
+CONFIG_FB_CIRRUS debian=m repo=n
+CONFIG_FB_PM2 debian=m repo=n
+CONFIG_FB_PM2_FIFO_DISCONNECT debian=y repo=sin definir
+CONFIG_FB_CYBER2000 debian=m repo=n
+CONFIG_FB_CYBER2000_DDC debian=y repo=sin definir
+CONFIG_FB_ARC debian=m repo=n
+CONFIG_FB_VGA16 debian=m repo=n
+CONFIG_FB_UVESA debian=m repo=n
+CONFIG_FB_N411 debian=m repo=n
+CONFIG_FB_HGA debian=m repo=sin definir
+CONFIG_FB_MATROX debian=m repo=sin definir
+CONFIG_FB_MATROX_MILLENIUM debian=y repo=sin definir
+CONFIG_FB_MATROX_MYSTIQUE debian=y repo=sin definir
+CONFIG_FB_MATROX_G debian=y repo=sin definir
+CONFIG_FB_MATROX_I2C debian=m repo=sin definir
+CONFIG_FB_MATROX_MAVEN debian=m repo=sin definir
+CONFIG_FB_RADEON debian=m repo=n
+CONFIG_FB_RADEON_I2C debian=y repo=sin definir
+CONFIG_FB_RADEON_BACKLIGHT debian=y repo=sin definir
+CONFIG_FB_ATY128 debian=m repo=n
+CONFIG_FB_ATY128_BACKLIGHT debian=y repo=sin definir
+CONFIG_FB_ATY debian=m repo=n
+CONFIG_FB_ATY_CT debian=y repo=sin definir
+CONFIG_FB_ATY_GX debian=y repo=sin definir
+CONFIG_FB_ATY_BACKLIGHT debian=y repo=sin definir
+CONFIG_FB_S3 debian=m repo=sin definir
+CONFIG_FB_S3_DDC debian=y repo=sin definir
+CONFIG_FB_SAVAGE debian=m repo=n
+CONFIG_FB_SIS debian=m repo=n
+CONFIG_FB_SIS_300 debian=y repo=sin definir
+CONFIG_FB_SIS_315 debian=y repo=sin definir
+CONFIG_FB_VIA debian=m repo=n
+CONFIG_FB_VIA_X_COMPATIBILITY debian=y repo=sin definir
+CONFIG_FB_NEOMAGIC debian=m repo=n
+CONFIG_FB_KYRO debian=m repo=n
+CONFIG_FB_3DFX debian=m repo=n
+CONFIG_FB_3DFX_I2C debian=y repo=sin definir
+CONFIG_FB_VOODOO1 debian=m repo=n
+CONFIG_FB_VT8623 debian=m repo=sin definir
+CONFIG_FB_TRIDENT debian=m repo=n
+CONFIG_FB_ARK debian=m repo=sin definir
+CONFIG_FB_PM3 debian=m repo=n
+CONFIG_FB_SMSCUFX debian=m repo=n
+CONFIG_FB_VIRTUAL debian=m repo=n
+CONFIG_XEN_FBDEV_FRONTEND debian=y repo=m
+CONFIG_FB_MB862XX debian=m repo=n
+CONFIG_FB_MB862XX_PCI_GDC debian=y repo=sin definir
+CONFIG_FB_MB862XX_I2C debian=y repo=sin definir
+CONFIG_FB_SIMPLE debian=y repo=sin definir
+CONFIG_FIRMWARE_EDID debian=y repo=n
+CONFIG_FB_DDC debian=m repo=sin definir
+CONFIG_FB_BACKLIGHT debian=m repo=sin definir
+CONFIG_FB_MODE_HELPERS debian=y repo=sin definir
+CONFIG_FB_TILEBLITTING debian=y repo=n
+CONFIG_VGASTATE debian=m repo=sin definir
+CONFIG_SND_SUPPORT_OLD_API debian=y repo=n
+CONFIG_SND_PCSP debian=m repo=n
+CONFIG_SND_HDA_CS_DSP_CONTROLS debian=m repo=sin definir
+CONFIG_SND_SOC_AMD_RPL_ACP6x debian=m repo=sin definir
+CONFIG_SND_SOC_SOF_INTEL_SKL debian=m repo=sin definir
+CONFIG_SND_SOC_SOF_SKYLAKE debian=m repo=n
+CONFIG_SND_SOC_SOF_KABYLAKE debian=m repo=n
+CONFIG_SND_SOC_SDW_MOCKUP debian=m repo=n
+CONFIG_HID debian=m repo=y
+CONFIG_HID_GENERIC debian=m repo=y
+CONFIG_USB_HID debian=m repo=y
+CONFIG_USB_COMMON debian=m repo=y
+CONFIG_USB debian=m repo=y
+CONFIG_USB_DYNAMIC_MINORS debian=y repo=n
+CONFIG_USB_XHCI_HCD debian=m repo=y
+CONFIG_USB_XHCI_PCI debian=m repo=y
+CONFIG_USB_EHCI_HCD debian=m repo=y
+CONFIG_USB_EHCI_PCI debian=m repo=y
+CONFIG_USB_OHCI_HCD debian=m repo=y
+CONFIG_USB_OHCI_HCD_PCI debian=m repo=y
+CONFIG_USB_UHCI_HCD debian=m repo=y
+CONFIG_USB_STORAGE debian=m repo=y
+CONFIG_USB_UAS debian=m repo=y
+CONFIG_USB_SERIAL debian=m repo=y
+CONFIG_INFINIBAND_QIB debian=m repo=sin definir
+CONFIG_INFINIBAND_QIB_DCA debian=y repo=sin definir
+CONFIG_EDAC_LEGACY_SYSFS debian=y repo=sin definir
+CONFIG_EDAC_DECODE_MCE debian=m repo=y
+CONFIG_DW_DMAC_CORE debian=m repo=y
+CONFIG_DW_DMAC_PCI debian=m repo=y
+CONFIG_HSU_DMA debian=y repo=m
+CONFIG_VFIO_PCI_MMAP debian=y repo=sin definir
+CONFIG_HYPERV debian=m repo=y
+CONFIG_XEN_AUTO_XLATE debian=y repo=sin definir
+CONFIG_COMEDI debian=m repo=n
+CONFIG_COMEDI_MISC_DRIVERS debian=y repo=sin definir
+CONFIG_COMEDI_BOND debian=m repo=sin definir
+CONFIG_COMEDI_TEST debian=m repo=sin definir
+CONFIG_COMEDI_PARPORT debian=m repo=sin definir
+CONFIG_COMEDI_PCI_DRIVERS debian=m repo=sin definir
+CONFIG_COMEDI_8255_PCI debian=m repo=sin definir
+CONFIG_COMEDI_ADDI_WATCHDOG debian=m repo=sin definir
+CONFIG_COMEDI_ADDI_APCI_1032 debian=m repo=sin definir
+CONFIG_COMEDI_ADDI_APCI_1500 debian=m repo=sin definir
+CONFIG_COMEDI_ADDI_APCI_1516 debian=m repo=sin definir
+CONFIG_COMEDI_ADDI_APCI_1564 debian=m repo=sin definir
+CONFIG_COMEDI_ADDI_APCI_16XX debian=m repo=sin definir
+CONFIG_COMEDI_ADDI_APCI_2032 debian=m repo=sin definir
+CONFIG_COMEDI_ADDI_APCI_2200 debian=m repo=sin definir
+CONFIG_COMEDI_ADDI_APCI_3120 debian=m repo=sin definir
+CONFIG_COMEDI_ADDI_APCI_3501 debian=m repo=sin definir
+CONFIG_COMEDI_ADDI_APCI_3XXX debian=m repo=sin definir
+CONFIG_COMEDI_ADL_PCI6208 debian=m repo=sin definir
+CONFIG_COMEDI_ADL_PCI7X3X debian=m repo=sin definir
+CONFIG_COMEDI_ADL_PCI8164 debian=m repo=sin definir
+CONFIG_COMEDI_ADL_PCI9111 debian=m repo=sin definir
+CONFIG_COMEDI_ADL_PCI9118 debian=m repo=sin definir
+CONFIG_COMEDI_ADV_PCI1710 debian=m repo=sin definir
+CONFIG_COMEDI_ADV_PCI1720 debian=m repo=sin definir
+CONFIG_COMEDI_ADV_PCI1723 debian=m repo=sin definir
+CONFIG_COMEDI_ADV_PCI1724 debian=m repo=sin definir
+CONFIG_COMEDI_ADV_PCI1760 debian=m repo=sin definir
+CONFIG_COMEDI_ADV_PCI_DIO debian=m repo=sin definir
+CONFIG_COMEDI_AMPLC_DIO200_PCI debian=m repo=sin definir
+CONFIG_COMEDI_AMPLC_PC236_PCI debian=m repo=sin definir
+CONFIG_COMEDI_AMPLC_PC263_PCI debian=m repo=sin definir
+CONFIG_COMEDI_AMPLC_PCI224 debian=m repo=sin definir
+CONFIG_COMEDI_AMPLC_PCI230 debian=m repo=sin definir
+CONFIG_COMEDI_CONTEC_PCI_DIO debian=m repo=sin definir
+CONFIG_COMEDI_DAS08_PCI debian=m repo=sin definir
+CONFIG_COMEDI_DT3000 debian=m repo=sin definir
+CONFIG_COMEDI_DYNA_PCI10XX debian=m repo=sin definir
+CONFIG_COMEDI_GSC_HPDI debian=m repo=sin definir
+CONFIG_COMEDI_MF6X4 debian=m repo=sin definir
+CONFIG_COMEDI_ICP_MULTI debian=m repo=sin definir
+CONFIG_COMEDI_DAQBOARD2000 debian=m repo=sin definir
+CONFIG_COMEDI_JR3_PCI debian=m repo=sin definir
+CONFIG_COMEDI_KE_COUNTER debian=m repo=sin definir
+CONFIG_COMEDI_CB_PCIDAS64 debian=m repo=sin definir
+CONFIG_COMEDI_CB_PCIDAS debian=m repo=sin definir
+CONFIG_COMEDI_CB_PCIDDA debian=m repo=sin definir
+CONFIG_COMEDI_CB_PCIMDAS debian=m repo=sin definir
+CONFIG_COMEDI_CB_PCIMDDA debian=m repo=sin definir
+CONFIG_COMEDI_ME4000 debian=m repo=sin definir
+CONFIG_COMEDI_ME_DAQ debian=m repo=sin definir
+CONFIG_COMEDI_NI_6527 debian=m repo=sin definir
+CONFIG_COMEDI_NI_65XX debian=m repo=sin definir
+CONFIG_COMEDI_NI_660X debian=m repo=sin definir
+CONFIG_COMEDI_NI_670X debian=m repo=sin definir
+CONFIG_COMEDI_NI_LABPC_PCI debian=m repo=sin definir
+CONFIG_COMEDI_NI_PCIDIO debian=m repo=sin definir
+CONFIG_COMEDI_NI_PCIMIO debian=m repo=sin definir
+CONFIG_COMEDI_RTD520 debian=m repo=sin definir
+CONFIG_COMEDI_S626 debian=m repo=sin definir
+CONFIG_COMEDI_MITE debian=m repo=sin definir
+CONFIG_COMEDI_NI_TIOCMD debian=m repo=sin definir
+CONFIG_COMEDI_PCMCIA_DRIVERS debian=m repo=sin definir
+CONFIG_COMEDI_CB_DAS16_CS debian=m repo=sin definir
+CONFIG_COMEDI_DAS08_CS debian=m repo=sin definir
+CONFIG_COMEDI_NI_DAQ_700_CS debian=m repo=sin definir
+CONFIG_COMEDI_NI_DAQ_DIO24_CS debian=m repo=sin definir
+CONFIG_COMEDI_NI_LABPC_CS debian=m repo=sin definir
+CONFIG_COMEDI_NI_MIO_CS debian=m repo=sin definir
+CONFIG_COMEDI_QUATECH_DAQP_CS debian=m repo=sin definir
+CONFIG_COMEDI_USB_DRIVERS debian=m repo=sin definir
+CONFIG_COMEDI_DT9812 debian=m repo=sin definir
+CONFIG_COMEDI_NI_USB6501 debian=m repo=sin definir
+CONFIG_COMEDI_USBDUX debian=m repo=sin definir
+CONFIG_COMEDI_USBDUXFAST debian=m repo=sin definir
+CONFIG_COMEDI_USBDUXSIGMA debian=m repo=sin definir
+CONFIG_COMEDI_VMK80XX debian=m repo=sin definir
+CONFIG_COMEDI_8254 debian=m repo=sin definir
+CONFIG_COMEDI_8255 debian=m repo=sin definir
+CONFIG_COMEDI_8255_SA debian=m repo=sin definir
+CONFIG_COMEDI_KCOMEDILIB debian=m repo=sin definir
+CONFIG_COMEDI_AMPLC_DIO200 debian=m repo=sin definir
+CONFIG_COMEDI_AMPLC_PC236 debian=m repo=sin definir
+CONFIG_COMEDI_DAS08 debian=m repo=sin definir
+CONFIG_COMEDI_NI_LABPC debian=m repo=sin definir
+CONFIG_COMEDI_NI_TIO debian=m repo=sin definir
+CONFIG_COMEDI_NI_ROUTING debian=m repo=sin definir
+CONFIG_RTLLIB debian=m repo=sin definir
+CONFIG_RTLLIB_CRYPTO_CCMP debian=m repo=sin definir
+CONFIG_RTLLIB_CRYPTO_TKIP debian=m repo=sin definir
+CONFIG_RTLLIB_CRYPTO_WEP debian=m repo=sin definir
+CONFIG_RTL8192E debian=m repo=sin definir
+CONFIG_RTS5208 debian=m repo=sin definir
+CONFIG_VT6656 debian=m repo=sin definir
+CONFIG_CROS_EC_PROTO debian=y repo=m
+CONFIG_DELL_RBU debian=m repo=n
+CONFIG_IOMMU_IO_PGTABLE debian=y repo=sin definir
+CONFIG_INTEL_IOMMU_DEFAULT_ON_INTGPU_OFF debian=y repo=sin definir
+CONFIG_HYPERV_IOMMU debian=y repo=sin definir
+CONFIG_EXTCON debian=m repo=y
+CONFIG_BMA180 debian=m repo=sin definir
+CONFIG_ANDROID_BINDER_IPC debian=m repo=n
+CONFIG_STM_DUMMY debian=m repo=n
+CONFIG_EXT4_FS debian=m repo=y
+CONFIG_JBD2 debian=m repo=y
+CONFIG_FS_MBCACHE debian=m repo=y
+CONFIG_REISERFS_FS debian=m repo=sin definir
+CONFIG_REISERFS_FS_XATTR debian=y repo=sin definir
+CONFIG_REISERFS_FS_POSIX_ACL debian=y repo=sin definir
+CONFIG_REISERFS_FS_SECURITY debian=y repo=sin definir
+CONFIG_BTRFS_FS debian=m repo=y
+CONFIG_BCACHEFS_FS debian=m repo=sin definir
+CONFIG_BCACHEFS_QUOTA debian=y repo=sin definir
+CONFIG_BCACHEFS_POSIX_ACL debian=y repo=sin definir
+CONFIG_BCACHEFS_SIX_OPTIMISTIC_SPIN debian=y repo=sin definir
+CONFIG_FS_ENCRYPTION_ALGS debian=m repo=y
+CONFIG_AUTOFS_FS debian=m repo=y
+CONFIG_OVERLAY_FS debian=m repo=y
+CONFIG_OVERLAY_FS_REDIRECT_ALWAYS_FOLLOW debian=y repo=n
+CONFIG_ISO9660_FS debian=m repo=y
+CONFIG_FAT_FS debian=m repo=y
+CONFIG_VFAT_FS debian=m repo=y
+CONFIG_PROC_SYSCTL debian=y repo=sin definir
+CONFIG_CONFIGFS_FS debian=m repo=y
+CONFIG_EFIVAR_FS debian=m repo=y
+CONFIG_ADFS_FS debian=m repo=n
+CONFIG_ECRYPT_FS_MESSAGING debian=y repo=n
+CONFIG_BFS_FS debian=m repo=n
+CONFIG_EFS_FS debian=m repo=sin definir
+CONFIG_JFFS2_COMPRESSION_OPTIONS debian=y repo=n
+CONFIG_JFFS2_LZO debian=y repo=sin definir
+CONFIG_JFFS2_CMODE_PRIORITY debian=y repo=sin definir
+CONFIG_UBIFS_FS_ADVANCED_COMPR debian=y repo=n
+CONFIG_SQUASHFS debian=m repo=y
+CONFIG_SQUASHFS_COMPILE_DECOMP_MULTI_PERCPU debian=y repo=sin definir
+CONFIG_VXFS_FS debian=m repo=sin definir
+CONFIG_HPFS_FS debian=m repo=n
+CONFIG_QNX4FS_FS debian=m repo=n
+CONFIG_QNX6FS_FS debian=m repo=n
+CONFIG_ROMFS_BACKED_BY_BOTH debian=y repo=n
+CONFIG_ROMFS_ON_MTD debian=y repo=sin definir
+CONFIG_SYSV_FS debian=m repo=sin definir
+CONFIG_NFS_V4_1 debian=y repo=sin definir
+CONFIG_NFS_DISABLE_UDP_SUPPORT debian=y repo=n
+CONFIG_NFS_V4_2_READ_PLUS debian=y repo=n
+CONFIG_NFSD_LEGACY_CLIENT_TRACKING debian=y repo=n
+CONFIG_RPCSEC_GSS_KRB5_ENCTYPES_AES_SHA1 debian=y repo=sin definir
+CONFIG_RPCSEC_GSS_KRB5_ENCTYPES_AES_SHA2 debian=y repo=sin definir
+CONFIG_CIFS_STATS2 debian=y repo=n
+CONFIG_NLS_CODEPAGE_437 debian=m repo=y
+CONFIG_NLS_ASCII debian=m repo=y
+CONFIG_NLS_ISO8859_1 debian=m repo=y
+CONFIG_ENCRYPTED_KEYS debian=y repo=m
+CONFIG_SECURITY_PERF_EVENTS_RESTRICT debian=y repo=sin definir
+CONFIG_INTEL_TXT debian=y repo=n
+CONFIG_SECURITY_LOCKDOWN_LSM_EARLY debian=y repo=n
+CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT debian=y repo=sin definir
+CONFIG_IMA debian=y repo=n
+CONFIG_IMA_LSM_RULES debian=y repo=sin definir
+CONFIG_IMA_SIG_TEMPLATE debian=y repo=sin definir
+CONFIG_IMA_DEFAULT_HASH_SHA256 debian=y repo=sin definir
+CONFIG_IMA_APPRAISE debian=y repo=sin definir
+CONFIG_IMA_ARCH_POLICY debian=y repo=sin definir
+CONFIG_IMA_APPRAISE_BOOTPARAM debian=y repo=sin definir
+CONFIG_IMA_MEASURE_ASYMMETRIC_KEYS debian=y repo=sin definir
+CONFIG_IMA_QUEUE_EARLY_BOOT_KEYS debian=y repo=sin definir
+CONFIG_IMA_SECURE_AND_OR_TRUSTED_BOOT debian=y repo=n
+CONFIG_EVM debian=y repo=n
+CONFIG_EVM_ATTR_FSUUID debian=y repo=sin definir
+CONFIG_DEFAULT_SECURITY_APPARMOR debian=y repo=n
+CONFIG_BUG_ON_DATA_CORRUPTION debian=y repo=n
+CONFIG_XOR_BLOCKS debian=m repo=y
+CONFIG_CRYPTO_FIPS debian=y repo=sin definir
+CONFIG_CRYPTO_AEAD debian=m repo=y
+CONFIG_CRYPTO_RNG_DEFAULT debian=y repo=sin definir
+CONFIG_CRYPTO_NULL2 debian=m repo=sin definir
+CONFIG_CRYPTO_TEST debian=m repo=sin definir
+CONFIG_CRYPTO_SIMD debian=m repo=sin definir
+CONFIG_CRYPTO_ECDH debian=m repo=y
+CONFIG_CRYPTO_CURVE25519 debian=m repo=sin definir
+CONFIG_CRYPTO_AES_TI debian=m repo=sin definir
+CONFIG_CRYPTO_FCRYPT debian=m repo=sin definir
+CONFIG_CRYPTO_CTS debian=m repo=y
+CONFIG_CRYPTO_KEYWRAP debian=m repo=sin definir
+CONFIG_CRYPTO_PCBC debian=m repo=sin definir
+CONFIG_CRYPTO_XTS debian=m repo=y
+CONFIG_CRYPTO_NHPOLY1305 debian=m repo=sin definir
+CONFIG_CRYPTO_BLAKE2B debian=m repo=y
+CONFIG_CRYPTO_GHASH debian=m repo=sin definir
+CONFIG_CRYPTO_MICHAEL_MIC debian=m repo=sin definir
+CONFIG_CRYPTO_POLY1305 debian=m repo=sin definir
+CONFIG_CRYPTO_VMAC debian=m repo=sin definir
+CONFIG_CRYPTO_XXHASH debian=m repo=y
+CONFIG_CRYPTO_CRC32C debian=m repo=y
+CONFIG_CRYPTO_CRCT10DIF debian=y repo=sin definir
+CONFIG_CRYPTO_CRC64_ROCKSOFT debian=y repo=sin definir
+CONFIG_CRYPTO_LZ4 debian=m repo=y
+CONFIG_CRYPTO_ZSTD debian=m repo=y
+CONFIG_CRYPTO_ANSI_CPRNG debian=m repo=sin definir
+CONFIG_CRYPTO_DRBG_MENU debian=y repo=sin definir
+CONFIG_CRYPTO_DRBG_HMAC debian=y repo=sin definir
+CONFIG_CRYPTO_DRBG_HASH debian=y repo=sin definir
+CONFIG_CRYPTO_DRBG_CTR debian=y repo=sin definir
+CONFIG_CRYPTO_JITTERENTROPY_MEMSIZE_2 debian=y repo=sin definir
+CONFIG_CRYPTO_CURVE25519_X86 debian=m repo=sin definir
+CONFIG_CRYPTO_DES3_EDE_X86_64 debian=m repo=sin definir
+CONFIG_CRYPTO_CHACHA20_X86_64 debian=m repo=sin definir
+CONFIG_CRYPTO_NHPOLY1305_SSE2 debian=m repo=sin definir
+CONFIG_CRYPTO_NHPOLY1305_AVX2 debian=m repo=sin definir
+CONFIG_CRYPTO_BLAKE2S_X86 debian=y repo=sin definir
+CONFIG_CRYPTO_POLY1305_X86_64 debian=m repo=sin definir
+CONFIG_CRYPTO_SHA1_SSSE3 debian=m repo=sin definir
+CONFIG_CRYPTO_SHA256_SSSE3 debian=m repo=sin definir
+CONFIG_CRYPTO_SHA512_SSSE3 debian=m repo=sin definir
+CONFIG_CRYPTO_GHASH_CLMUL_NI_INTEL debian=m repo=sin definir
+CONFIG_CRYPTO_CRC32C_INTEL debian=m repo=sin definir
+CONFIG_CRYPTO_CRC32_PCLMUL debian=m repo=sin definir
+CONFIG_CRYPTO_CRCT10DIF_PCLMUL debian=m repo=sin definir
+CONFIG_MODULE_SIG_KEY_TYPE_RSA debian=y repo=n
+CONFIG_RAID6_PQ debian=m repo=y
+CONFIG_RAID6_PQ_BENCHMARK debian=y repo=n
+CONFIG_CRYPTO_ARCH_HAVE_LIB_BLAKE2S debian=y repo=sin definir
+CONFIG_CRYPTO_LIB_BLAKE2S_GENERIC debian=y repo=sin definir
+CONFIG_CRYPTO_ARCH_HAVE_LIB_CHACHA debian=y repo=sin definir
+CONFIG_CRYPTO_LIB_CHACHA_GENERIC debian=m repo=sin definir
+CONFIG_CRYPTO_LIB_CHACHA_INTERNAL debian=m repo=sin definir
+CONFIG_CRYPTO_LIB_CHACHA debian=m repo=y
+CONFIG_CRYPTO_ARCH_HAVE_LIB_CURVE25519 debian=y repo=sin definir
+CONFIG_CRYPTO_LIB_CURVE25519_GENERIC debian=m repo=y
+CONFIG_CRYPTO_LIB_CURVE25519_INTERNAL debian=m repo=sin definir
+CONFIG_CRYPTO_ARCH_HAVE_LIB_POLY1305 debian=y repo=sin definir
+CONFIG_CRYPTO_LIB_POLY1305_GENERIC debian=m repo=y
+CONFIG_CRYPTO_LIB_POLY1305_INTERNAL debian=m repo=sin definir
+CONFIG_CRYPTO_LIB_POLY1305 debian=m repo=y
+CONFIG_CRYPTO_LIB_CHACHA20POLY1305 debian=m repo=y
+CONFIG_CRC16 debian=m repo=y
+CONFIG_CRC64_ROCKSOFT debian=y repo=sin definir
+CONFIG_CRC32_SLICEBY8 debian=y repo=sin definir
+CONFIG_LIBCRC32C debian=m repo=sin definir
+CONFIG_LZ4_COMPRESS debian=m repo=y
+CONFIG_REED_SOLOMON_DEC16 debian=y repo=sin definir
+CONFIG_IOMMU_HELPER debian=y repo=sin definir
+CONFIG_HAVE_GENERIC_VDSO debian=y repo=sin definir
+CONFIG_GENERIC_VDSO_TIME_NS debian=y repo=sin definir
+CONFIG_DEBUG_MISC debian=y repo=n
+CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT debian=y repo=n
+CONFIG_PAHOLE_HAS_SPLIT_BTF debian=y repo=sin definir
+CONFIG_MODULE_ALLOW_BTF_MISMATCH debian=y repo=n
+CONFIG_PAGE_EXTENSION debian=y repo=n
+CONFIG_MEMORY_NOTIFIER_ERROR_INJECT debian=m repo=sin definir
+CONFIG_SCHED_DEBUG debian=y repo=sin definir
+CONFIG_DEBUG_LIST debian=y repo=n
+CONFIG_HAVE_FTRACE_MCOUNT_RECORD debian=y repo=sin definir
+CONFIG_FTRACE_MCOUNT_RECORD debian=y repo=sin definir
+CONFIG_X86_DEBUG_FPU debian=y repo=n
+CONFIG_NOTIFIER_ERROR_INJECTION debian=m repo=n
+CONFIG_PM_NOTIFIER_ERROR_INJECT debian=m repo=sin definir
+CONFIG_CC_HAS_SANCOV_TRACE_PC debian=y repo=sin definir
+CONFIG_TEST_BPF debian=m repo=n
+CONFIG_TEST_FIRMWARE debian=m repo=n
+CONFIG_TEST_STATIC_KEYS debian=m repo=n

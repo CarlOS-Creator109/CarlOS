@@ -31,6 +31,19 @@ udevadm trigger --type=subsystems --action=add
 udevadm trigger --type=devices --action=add
 udevadm settle --timeout=30
 
+# idioma/teclado desde GRUB (carlos.lang=en_US.UTF-8  carlos.kbd=us) y teclado de la consola
+for x in $(cat /proc/cmdline); do
+    case "$x" in
+        carlos.kbd=*)  /usr/bin/carlos-teclado "${x#carlos.kbd=}" >/dev/null 2>&1 ;;
+        carlos.lang=*) step "idioma ${x#carlos.lang=}..."
+                       /usr/bin/carlos-idioma "${x#carlos.lang=}" >/dev/null 2>&1 ;;
+    esac
+done
+if [ -f /etc/vconsole.conf ]; then
+    KEYMAP=$(sed -n 's/^KEYMAP=//p' /etc/vconsole.conf)
+    [ -n "$KEYMAP" ] && loadkeys -q "$KEYMAP" 2>/dev/null
+fi
+
 # lo del /etc/fstab (sistema instalado: /boot/efi, swap...). En el live esta vacio.
 mount -a 2>/dev/null
 swapon -a 2>/dev/null
@@ -39,9 +52,18 @@ step "dbus..."
 [ -s /etc/machine-id ] || dbus-uuidgen --ensure=/etc/machine-id
 dbus-daemon --system --fork
 
-step "red..."
 ip link set lo up
-command -v dhcpcd >/dev/null && dhcpcd -b -q >/dev/null 2>&1
+command -v rfkill >/dev/null && rfkill unblock wifi 2>/dev/null   # bloqueo por software
+if [ -x /usr/bin/NetworkManager ]; then
+    # CNet: NetworkManager (Wi-Fi, nmtui, applet). Se va a segundo plano solo y usa
+    # el dbus de arriba; wpa_supplicant lo arranca dbus cuando hace falta.
+    step "red (NetworkManager)..."
+    mkdir -p /run/NetworkManager /var/lib/NetworkManager
+    NetworkManager >/dev/null 2>&1
+elif command -v dhcpcd >/dev/null; then
+    step "red (dhcpcd)..."
+    dhcpcd -b -q >/dev/null 2>&1
+fi
 
 # tty2: login normal, por si el escritorio falla
 ( while true; do /usr/bin/setsid -w /sbin/agetty --noclear tty2 linux; sleep 1; done ) &

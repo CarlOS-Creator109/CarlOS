@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# CSound: CarlOS no usa 'systemd --user', asi que PipeWire arranca con la sesion
+# grafica (lo lanza /etc/xdg/autostart/carlos-sonido.desktop). Muere con la sesion.
+[ -n "$XDG_RUNTIME_DIR" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+if pgrep -u "$(id -u)" -x pipewire >/dev/null; then
+    echo "carlos-sonido: PipeWire ya esta corriendo"; exit 0
+fi
+LOG="$XDG_RUNTIME_DIR/carlos-sonido.log"
+pipewire        >"$LOG" 2>&1 &
+sleep 0.5
+wireplumber    >>"$LOG" 2>&1 &
+pipewire-pulse >>"$LOG" 2>&1 &
+exit 0

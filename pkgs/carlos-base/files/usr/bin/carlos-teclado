@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# carlos-teclado [-r RAIZ] DISPOSICION     (latam, es, us, br, fr, de, gb...)
+# Pone el teclado de la consola (/etc/vconsole.conf) y de X (xorg.conf.d).
+# Sin -r tambien lo aplica ya en esta sesion. Con -r escribe en otro sistema
+# (lo usa el instalador) y no toca la sesion actual.
+R=""
+if [ "${1:-}" = -r ]; then R=${2%/}; [ -n "$R" ] || R=/; shift 2; fi
+L=${1:-}
+[ -n "$L" ] || { echo "uso: carlos-teclado [-r RAIZ] latam|es|us|br|fr|de|gb|..."; exit 1; }
+case "$L" in
+    latam) C=la-latin1 ;;
+    es)    C=es ;;
+    us)    C=us ;;
+    br)    C=br-abnt2 ;;
+    fr)    C=fr ;;
+    de)    C=de-latin1 ;;
+    gb)    C=uk ;;
+    *)     C=$L ;;
+esac
+# en la sesion grafica del usuario (antes de pedir sudo, que pierde $DISPLAY)
+if [ -z "$R" ] && [ -n "${DISPLAY:-}" ]; then setxkbmap "$L" 2>/dev/null; fi
+if [ "$(id -u)" != 0 ]; then exec sudo "$0" ${R:+-r "$R"} "$L"; fi
+
+mkdir -p "$R/etc/X11/xorg.conf.d"
+# rm antes de escribir: si alguno fuera un enlace, no escribir a traves de el
+rm -f "$R/etc/vconsole.conf" "$R/etc/X11/xorg.conf.d/00-keyboard.conf"
+echo "KEYMAP=$C" > "$R/etc/vconsole.conf"
+cat > "$R/etc/X11/xorg.conf.d/00-keyboard.conf" <<FIN
+# carlos-teclado
+Section "InputClass"
+    Identifier "system-keyboard"
+    MatchIsKeyboard "on"
+    Option "XkbLayout" "$L"
+EndSection
+FIN
+if [ -z "$R" ]; then loadkeys -q "$C" 2>/dev/null; fi
+echo "teclado: $L (consola: $C)"

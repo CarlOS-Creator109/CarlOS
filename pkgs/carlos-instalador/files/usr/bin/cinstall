@@ -9,7 +9,8 @@
 #   CINSTALL_AUTO=1 DISCO=/dev/sdX MODO=completo|particion [PART=/dev/sdXN] [ESP=/dev/sdXN]
 #   USUARIO=nombre CLAVE=... [EQUIPO=carlos] [AUTOLOGIN=si|no] [SWAP_GB=2]
 #   [GRUB=si|no] [ZONA=America/Mexico_City] [CINSTALL_SRC=/ruta] [CINSTALL_KARGS=...]
-VERSION=0.1
+#   [IDIOMA=es_MX.UTF-8] [TECLADO=latam] [EXTRAS="csound cnet cmedia"]
+VERSION=0.2
 set -u
 SRC=${CINSTALL_SRC:-/run/carlos/lower}
 T=/mnt/carlos-instalar
@@ -57,6 +58,12 @@ ask_pass()  { # var titulo texto
     if [ -n "$AUTO" ]; then echo "${!v:-}"; return; fi
     D --title "$2" --insecure --passwordbox "$3" 10 70 || die "cancelado"
 }
+ask_check() { # var titulo texto [tag desc on|off]...  -> tags elegidos, separados por espacio
+    local v=$1
+    if [ -n "$AUTO" ]; then echo "${!v:-}"; return; fi
+    local t=$2 x=$3; shift 3
+    D --title "$t" --separate-output --checklist "$x" 16 76 6 "$@" | tr '\n' ' '
+}
 ask_yes()   { # var titulo texto  -> 0 si
     local v=$1
     if [ -n "$AUTO" ]; then [ "${!v:-si}" = si ]; return; fi
@@ -65,7 +72,7 @@ ask_yes()   { # var titulo texto  -> 0 si
 
 # ---------------------------------------------------------------- comprobaciones
 [ -d "$SRC/usr/bin" ] || die "no encuentro la imagen limpia en $SRC (¿arrancaste desde el live?)"
-for c in lsblk sfdisk wipefs partx mkfs.ext4 mkfs.fat blkid grub-install useradd usermod openssl; do
+for c in lsblk sfdisk wipefs partx mkfs.ext4 mkfs.fat blkid grub-install useradd usermod openssl arch-chroot carlos-idioma carlos-teclado; do
     command -v "$c" >/dev/null || die "falta el programa $c"
 done
 [ -n "$AUTO" ] || command -v dialog >/dev/null || die "falta dialog"
@@ -143,6 +150,27 @@ EQUIPO=$(ask_input EQUIPO "Equipo" "Nombre del equipo (hostname):" carlos)
 [[ "$EQUIPO" =~ ^[A-Za-z0-9-]{1,63}$ ]] || die "nombre de equipo no valido: $EQUIPO"
 ZONA=$(ask_input ZONA "Zona horaria" "Zona horaria:" America/Mexico_City)
 [ -f "$SRC/usr/share/zoneinfo/$ZONA" ] || [ -n "$AUTO" ] || die "zona horaria desconocida: $ZONA"
+# idioma y teclado (por defecto: los que tiene el live ahora)
+IDI_ACT=$(sed -n 's/^LANG=//p' /etc/locale.conf 2>/dev/null); IDI_ACT=${IDI_ACT:-es_MX.UTF-8}
+TEC_ACT=$(sed -n 's/.*"XkbLayout" "\(.*\)"/\1/p' /etc/X11/xorg.conf.d/00-keyboard.conf 2>/dev/null); TEC_ACT=${TEC_ACT:-latam}
+if [ -z "$AUTO" ]; then
+    IDIOMA=$(D --title "Idioma" --default-item "$IDI_ACT" --menu "Idioma del sistema:" 16 60 8 \
+        es_MX.UTF-8 "Español (México)" es_ES.UTF-8 "Español (España)" es_AR.UTF-8 "Español (Argentina)" \
+        en_US.UTF-8 "English (US)" pt_BR.UTF-8 "Português (Brasil)" fr_FR.UTF-8 "Français" \
+        de_DE.UTF-8 "Deutsch" ru_RU.UTF-8 "Русский") || die "cancelado"
+    TECLADO=$(D --title "Teclado" --default-item "$TEC_ACT" --menu "Distribucion del teclado:" 16 60 8 \
+        latam "Latinoamericano" es "Español (España)" us "Estados Unidos" br "Brasil (ABNT2)" \
+        fr "Francés" de "Alemán" gb "Reino Unido") || die "cancelado"
+else
+    IDIOMA=${IDIOMA:-$IDI_ACT}; TECLADO=${TECLADO:-$TEC_ACT}
+fi
+EXTRAS=$(ask_check EXTRAS "Programas" \
+"Se DESCARGAN e instalan en el disco antes del primer arranque (hace falta internet).
+CNet y CSound ya vienen en el live; CMedia se baja ahora (~300 MB):" \
+    csound "CSound: sonido (PipeWire, mezclador)" on \
+    cnet   "CNet: red y Wi-Fi (NetworkManager, nmtui), Netsurf" on \
+    cmedia "CMedia: mpv, VLC, ffmpeg, VA-API, visor de imagenes" on)
+
 AL=no;  ask_yes AUTOLOGIN "Autologin" "¿Entrar directo al escritorio sin pedir contraseña?" && AL=si
 SWAP_GB=$(ask_input SWAP_GB "Swap" "GB de archivo de intercambio (swap); 0 = sin swap:" 2)
 [[ "$SWAP_GB" =~ ^[0-9]+$ ]] || die "swap no valido: $SWAP_GB"
@@ -164,6 +192,9 @@ $( [ -n "$ESPPART" ] && echo "EFI:        $ESPPART (no se formatea)" )
 Usuario:    $USUARIO (con sudo)
 Equipo:     $EQUIPO
 Zona:       $ZONA
+Idioma:     $IDIOMA
+Teclado:    $TECLADO
+Extras:     ${EXTRAS:-(ninguno)}
 Autologin:  $AL
 Swap:       ${SWAP_GB} GB
 GRUB:       $PONGRUB"
@@ -289,6 +320,27 @@ run passwd -R "$T" -l root                     # root bloqueado: se usa sudo
 mkdir -p "$T/etc/sudoers.d"
 echo '%wheel ALL=(ALL:ALL) ALL' > "$T/etc/sudoers.d/10-wheel"
 chmod 440 "$T/etc/sudoers.d/10-wheel"
+
+say "Idioma $IDIOMA y teclado $TECLADO"
+run carlos-teclado -r "$T" "$TECLADO" || say "no pude poner el teclado (sigo)"
+run carlos-idioma  -r "$T" "$IDIOMA"  || say "no pude generar el idioma $IDIOMA (sigo; el sistema usara C.UTF-8)"
+
+if [ -n "${EXTRAS// /}" ]; then
+    PKS=""
+    for e in $EXTRAS; do PKS="$PKS carlos-$e"; done
+    say "Descargando e instalando:$PKS (y actualizando el sistema)"
+    if getent hosts archlinux.org >/dev/null 2>&1 || getent hosts geo.mirror.pkgbuild.com >/dev/null 2>&1; then
+        # el disco ya es un punto de montaje: arch-chroot monta y desmonta /proc /sys /dev solo
+        # shellcheck disable=SC2086
+        arch-chroot "$T" pacman -Syu --needed --noconfirm $PKS 2>&1 | tee -a "$LOG" \
+            | grep -E --line-buffered '^(:: |error|warning: )|descargando|instalando|actualizando'
+        rc=${PIPESTATUS[0]}               # el de pacman, no el del grep
+        if [ "$rc" = 0 ]; then say "Extras instalados"
+        else say "pacman fallo (codigo $rc): el sistema arranca igual; despues: sudo pacman -Syu$PKS"; fi
+    else
+        say "Sin internet: no descargo$PKS. El sistema arranca igual; despues: sudo pacman -Syu$PKS"
+    fi
+fi
 
 KARGS="root=UUID=$UUID console=tty0 ${CINSTALL_KARGS:-}"
 GRUBCFG="set timeout=3

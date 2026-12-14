@@ -1,6 +1,6 @@
 # linux-carlos: el kernel que compila la Dell (kernel/bzImage + kernel/modules.tar.gz)
 pkgname=linux-carlos
-pkgver=7.3.6_carlos
+pkgver=7.3.8_carlos
 pkgrel=1
 pkgdesc="Kernel Linux de CarlOS (config de Arch + carlos.fragment)"
 arch=(x86_64)

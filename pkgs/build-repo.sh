@@ -10,7 +10,7 @@ OUT=$(realpath -m ../build/repo)
 mkdir -p "$OUT"
 rm -f "$OUT"/*.pkg.tar.* "$OUT"/carlos.db* "$OUT"/carlos.files* "$OUT"/*.log
 
-PKGS="carlos-base carlos-cain cinfo carlos-instalador"
+PKGS="carlos-base carlos-cain cinfo carlos-instalador carlos-csound carlos-cnet carlos-cmedia"
 if [ -f ../kernel/bzImage ] && [ -f ../kernel/modules.tar.gz ]; then
     PKGS="$PKGS linux-carlos"
 else
