@@ -18,9 +18,10 @@ Repo propio [carlos] + repos externos firmados (.cpk) + puente al repo de Void L
   --config ARCHIVO   otro cpkgs.conf       --cache DIR   otra carpeta de descargas
   -p / --print       solo decir que haria
 """
-import base64, fcntl, fnmatch, hashlib, json, os, plistlib, re, shlex, shutil
+import base64, fcntl, fnmatch, hashlib, http.client, json, os, plistlib, re, shlex, shutil
 import subprocess, sys, tarfile, tempfile, urllib.request, urllib.error
 from contextlib import contextmanager
+from xml.parsers.expat import ExpatError
 
 ARCH = "x86_64"
 
@@ -190,6 +191,8 @@ class Cpkgs:
         self._read_config()
         self.db = self._load(os.path.join(self.var, "local.json"), {})
         self._index = None
+        self.caidas = set()                              # direcciones que no contestaron
+        self.malos, self.fresco = set(), False           # (repo, paquete) que no bajo; si ya se bajaron las listas ahorita
 
     def _read_config(self):
         try:
@@ -270,12 +273,14 @@ class Cpkgs:
                     raise OSError("descarga incompleta")
                 os.replace(tmp, dest)
                 return
-            except (urllib.error.URLError, OSError) as e:
-                if intento == intentos:
+            except (OSError, http.client.HTTPException) as e:
+                if intento == intentos or getattr(e, "code", 0) in (404, 410):      # si no existe, insistir no sirve
+                    if getattr(e, "code", 0) not in (404, 410):
+                        self.caidas.add(url.rsplit("/", 1)[0])
                     raise Err(f"no pude bajar {url}: {e}")
 
     def direcciones(self, name, url):
-        return [url] + self.espejos.get(name, [])
+        return sorted([url] + self.espejos.get(name, []), key=lambda u: u in self.caidas)   # las caidas, al final
 
     def lee_externo(self, name, url, key):
         """Indice de un repo .cpk: 'CPKREPO1 <firma en base64>' y en la siguiente linea el JSON firmado.
@@ -308,6 +313,25 @@ class Cpkgs:
                     os.unlink(raw)
         return None
 
+    def lee_void(self, name, url):
+        raw = os.path.join(self.var, "sync", name + ".repodata")
+        for u in self.direcciones(name, url):
+            try:
+                self.fetch(f"{u}/{ARCH}-repodata", raw, 2, 45)
+                with open_pkg(raw) as t:
+                    for m in t:
+                        if mname(m) == "index.plist":
+                            idx = plistlib.loads(t.extractfile(m).read())
+                            if idx:
+                                return idx
+                raise Err("indice vacio")
+            except (Err, OSError, ValueError, EOFError, tarfile.TarError, subprocess.SubprocessError, ExpatError) as e:
+                warn(f"repo {name}, {u}: {e}")
+            finally:
+                if os.path.exists(raw):
+                    os.unlink(raw)
+        return None
+
     def verifica(self, key, firma, datos):
         with tempfile.TemporaryDirectory() as t:
             for n, b in (("firma", firma), ("datos", datos)):
@@ -333,23 +357,19 @@ class Cpkgs:
                     warn(f"repo {name}: sigo con la lista que ya tenia")
                     continue
             else:
-                raw = os.path.join(self.var, "sync", name + ".repodata")
-                self.fetch(f"{url}/{ARCH}-repodata", raw)
-                idx = None
-                with open_pkg(raw) as t:
-                    for m in t:
-                        if mname(m) == "index.plist":
-                            idx = plistlib.loads(t.extractfile(m).read())
-                os.unlink(raw)
-                if not idx:
-                    raise Err(f"repo {name}: indice vacio")
+                idx = self.lee_void(name, url)
+                if idx is None:
+                    if self._load(out, None) is None:
+                        raise Err(f"repo {name}: no pude bajar la lista de ninguna direccion (¿hay internet?)")
+                    warn(f"repo {name}: sigo con la lista que ya tenia")
+                    continue
                 keep = ("pkgver", "architecture", "run_depends", "provides", "conflicts",
                         "replaces", "reverts", "shlib-requires", "shlib-provides",
                         "filename-sha256", "filename-size", "installed_size", "short_desc")
                 idx = {n: {k: p[k] for k in keep if k in p} for n, p in idx.items()}
             self._save(out, idx)
             msg(f"{name}: {len(idx)} paquetes")
-        self._index = None
+        self._index, self.fresco = None, True
 
     @property
     def index(self):
@@ -357,8 +377,13 @@ class Cpkgs:
             self._index = []
             for name, url, key in self.repos:
                 p = os.path.join(self.var, "sync", name + ".json")
-                self._index.append((name, self._load(p, {})))
+                ix = self._load(p, {})
+                for r, n in self.malos:                  # lo que ese repo no pudo dar se busca en el siguiente
+                    if r == name:
+                        ix.pop(n, None)
+                self._index.append((name, ix))
             if not any(ix for _, ix in self._index):
+                self._index = None
                 raise Err("no hay listas de paquetes: corre  cpkgs -Sy")
         return self._index
 
@@ -504,24 +529,26 @@ class Cpkgs:
                 except Err as e:
                     warn(f"{fname}: {e}")
             raise Err(f"{fname}: ninguna direccion del repo {pkg['repo']} lo tiene bien (prueba cpkgs -Sy)")
-        for intento in (1, 2):
-            if not os.path.isfile(path) or sha256(path) != pkg["filename-sha256"]:
-                self.fetch(f"{url}/{fname}", path)
-            if sha256(path) == pkg["filename-sha256"]:
-                break
-            os.unlink(path)
-        else:
-            raise Err(f"{fname}: la suma sha256 no coincide")
         sig = path + ".sig2"
-        for intento in (1, 2):
-            if not os.path.isfile(sig):
-                self.fetch(f"{url}/{fname}.sig2", sig)
-            r = subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.keyfile(key),
-                                "-signature", sig, path], capture_output=True)
-            if r.returncode == 0:
-                return path
-            os.unlink(sig)
-        raise Err(f"{fname}: FIRMA INVALIDA, no se instala")
+        for u in self.direcciones(pkg["repo"], url):
+            try:
+                if not os.path.isfile(path) or sha256(path) != pkg["filename-sha256"]:
+                    self.fetch(f"{u}/{fname}", path, 2, 45)
+                    if sha256(path) != pkg["filename-sha256"]:
+                        os.unlink(path)
+                        raise Err("la suma sha256 no coincide")
+                for intento in (1, 2):
+                    if not os.path.isfile(sig):
+                        self.fetch(f"{u}/{fname}.sig2", sig, 2, 45)
+                    r = subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.keyfile(key),
+                                        "-signature", sig, path], capture_output=True)
+                    if r.returncode == 0:
+                        return path
+                    os.unlink(sig)
+                raise Err("FIRMA INVALIDA, no se instala")
+            except Err as e:
+                warn(f"{fname}: {e}")
+        raise Err(f"{fname}: ninguna direccion del repo {pkg['repo']} lo tiene bien")
 
     # -------------------------------------------------------------- archivos
     def filelist(self, name):
@@ -780,7 +807,44 @@ class Cpkgs:
     # -------------------------------------------------------------- operaciones
     def install(self, wanted, upgrade=False, reinstall=False, yes=False, only_print=False,
                 asdeps=False):
-        plan, remove = self.resolve(wanted, upgrade, reinstall)
+        """Los repos van en orden: primero los de CarlOS, y Void para lo que ellos no tengan o no puedan dar."""
+        visto = None
+        while True:
+            try:
+                plan, remove = self.resolve(wanted, upgrade, reinstall)
+            except Err as e:
+                if self.fresco or only_print:
+                    raise
+                warn(f"{e}; actualizo las listas y pruebo otra vez")
+                self.sync()
+                continue
+            r = self.baja_plan(wanted, plan, remove, yes, only_print, asdeps, visto)
+            if isinstance(r, int):
+                return r
+            paths, explicit, pend, visto = r
+            if paths is not None:
+                break
+        msg("revisando archivos...")
+        self.check_files(plan, paths, remove)
+        for n in remove:
+            self.remove_one(n)
+        msg("instalando...")
+        can = self.can_run() is None
+        for p, path in zip(plan, paths):
+            was = p["name"] in self.db
+            self.extract(p, path)
+            if p["name"] in explicit and not asdeps:
+                self.db[p["name"]]["explicit"] = True
+            if was and can:
+                self.script(p["name"], "INSTALL", "pre", True)
+        self.save_db()
+        msg("configurando...")
+        order = [p["name"] for p in plan]
+        return self.configure([n for n in pend if n not in order and n in self.db] + order)
+
+    def baja_plan(self, wanted, plan, remove, yes, only_print, asdeps, visto):
+        """Enseña el plan, pregunta y baja todo. Devuelve un codigo de salida, o (rutas, pedidos, pendientes, plan);
+        rutas None = algo no bajo y hay que volver a hacer el plan."""
         explicit = set()
         for w in wanted:
             d = parse_dep(w)
@@ -806,29 +870,28 @@ class Cpkgs:
             print(f"  (se quita {n}: lo reemplaza otro)")
         if only_print:
             return 0
-        if not yes and input("¿Continuar? [S/n] ").strip().lower() not in ("", "s", "si", "y"):
+        este = [(p["repo"], p["pkgver"]) for p in plan], sorted(remove)
+        if not yes and este != visto and input("¿Continuar? [S/n] ").strip().lower() not in ("", "s", "si", "y"):
             return 1
         paths = []
         for i, p in enumerate(plan, 1):
             print(f"  [{i}/{len(plan)}] {p['pkgver']}", flush=True)
-            paths.append(self.download(p))               # TODO verificado antes de tocar nada
-        msg("revisando archivos...")
-        self.check_files(plan, paths, remove)
-        for n in remove:
-            self.remove_one(n)
-        msg("instalando...")
-        can = self.can_run() is None
-        for p, path in zip(plan, paths):
-            was = p["name"] in self.db
-            self.extract(p, path)
-            if p["name"] in explicit and not asdeps:
-                self.db[p["name"]]["explicit"] = True
-            if was and can:
-                self.script(p["name"], "INSTALL", "pre", True)
-        self.save_db()
-        msg("configurando...")
-        order = [p["name"] for p in plan]
-        return self.configure([n for n in pend if n not in order and n in self.db] + order)
+            try:
+                paths.append(self.download(p))           # TODO verificado antes de tocar nada
+            except Err as e:
+                if not self.fresco:                      # Void borra las versiones viejas: con la lista atrasada ya no estan
+                    warn(f"{e}; actualizo las listas y pruebo otra vez")
+                    self.sync()
+                elif p["repo"] in self.externos:
+                    self.malos.add((p["repo"], p["name"]))
+                    self._index = None
+                    if not self.find(p["name"]) and p["name"] not in self.db:
+                        raise
+                    warn(f"{e}; busco {p['name']} en los demas repos")
+                else:
+                    raise
+                return None, explicit, pend, este
+        return paths, explicit, pend, este
 
     def remove_one(self, n):
         can = self.can_run() is None

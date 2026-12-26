@@ -113,7 +113,10 @@ Al cambiar de kernel hay que repetir `initrd` y `sfs` (los modulos van con su ve
 `cpkgs` (en `cpkgs/`, hecho en Python) es el gestor de CarlOS. Usa dos repos, en este orden:
 
 1. `[carlos]`: tus paquetes (`pkgs/*/receta`), dentro de la imagen en `/usr/share/carlos/repo`.
-2. `[void]`: el repo de Void Linux. Cada descarga se verifica (sha256 + firma RSA).
+2. `[extra]`: tus paquetes de afuera (`hub/`), por Render.
+3. `[void]`: Void Linux, para todo lo que no este en los dos de arriba. Cada descarga se verifica (sha256 + firma RSA).
+
+Si algo no baja, `cpkgs` prueba las otras direcciones (`espejo`), actualiza las listas y, si el que falla es `extra`, lo busca en Void.
 
     cpkgs -Sy          cpkgs -S paq       cpkgs -Ss texto    cpkgs -Syu
     cpkgs -R paq       cpkgs -Rs paq      cpkgs -Q           cpkgs -Qo /ruta
