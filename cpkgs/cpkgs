@@ -1,0 +1,1036 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""cpkgs - gestor de paquetes de CarlOS.
+
+Repo propio [carlos] + repos externos firmados (.cpk) + puente al repo de Void Linux (formato .xbps).
+
+  cpkgs -Sy                 actualizar las listas
+  cpkgs -S paq...           instalar con dependencias   (-Sy paq, -Syu paq)
+  cpkgs -Syu                actualizar todo
+  cpkgs -Ss texto           buscar
+  cpkgs -Si paq             informacion del repo
+  cpkgs -R paq...           borrar        (-Rs: tambien lo que ya nadie usa)
+  cpkgs -Q [texto]          instalados    (-Qi paq, -Ql paq, -Qo /ruta)
+  cpkgs --reconfigure paq   volver a correr la configuracion de un paquete
+
+  -y / --noconfirm   no preguntar          --reinstall   instalar aunque ya este
+  --root DIR         trabajar en otro sistema (para armar la imagen)
+  --config ARCHIVO   otro cpkgs.conf       --cache DIR   otra carpeta de descargas
+  -p / --print       solo decir que haria
+"""
+import base64, fcntl, fnmatch, hashlib, json, os, plistlib, re, shlex, shutil
+import subprocess, sys, tarfile, tempfile, urllib.request, urllib.error
+from contextlib import contextmanager
+
+ARCH = "x86_64"
+
+
+class Err(Exception):
+    pass
+
+
+def msg(s):
+    print(f"\033[1;92m::\033[0m {s}", flush=True)
+
+
+def warn(s):
+    print(f"\033[1;93maviso:\033[0m {s}", file=sys.stderr, flush=True)
+
+
+# ------------------------------------------------------------------ versiones
+_TOK = re.compile(r"(\d+)|(alpha|beta|pre|rc|pl)|(_\d+)|(\.)|([A-Za-z])|.", re.I)
+_MOD = {"alpha": -3, "beta": -2, "pre": -1, "rc": -1, "pl": 0}
+
+
+def _verkey(v):
+    """igual que xbps (heredado de pkg_install de NetBSD): (componentes, revision)"""
+    c, rev = [], 0
+    for num, mod, r, dot, let in _TOK.findall(v):
+        if num:
+            c.append(int(num))
+        elif mod:
+            c.append(_MOD[mod.lower()])
+        elif r:
+            rev = int(r[1:])
+        elif dot:
+            c.append(0)
+        elif let:
+            c += [0, ord(let.lower()) - 96]
+    return c, rev
+
+
+def vercmp(a, b):
+    (x, rx), (y, ry) = _verkey(a), _verkey(b)
+    n = max(len(x), len(y))
+    x, y = x + [0] * (n - len(x)), y + [0] * (n - len(y))
+    if x != y:
+        return -1 if x < y else 1
+    return (rx > ry) - (rx < ry)
+
+
+def split_pkgver(pv):
+    n, _, v = pv.rpartition("-")
+    return n, v
+
+
+def _braces(p):
+    m = re.search(r"\{([^{}]*)\}", p)
+    if not m:
+        return [p]
+    return [r for alt in m.group(1).split(",")
+            for r in _braces(p[:m.start()] + alt + p[m.end():])]
+
+
+def parse_dep(d):
+    """'glibc>=2.41_1', 'a>=1<2', 'foo-1.0_1', 'perl-5*'  ->  (nombre|None, [(op, ver)], patron)"""
+    d = d.split("?", 1)[-1]                      # 'virtual?nombre>=1'
+    m = re.match(r"^([^<>]+?)((?:[<>]=?[^<>]+)+)$", d)
+    if m:
+        return m[1], re.findall(r"([<>]=?)([^<>]+)", m[2]), None
+    if any(ch in d for ch in "*?[{"):
+        return None, [], d
+    n, v = split_pkgver(d)
+    if n and re.search(r"\d", v) and "_" in v:
+        return n, [("=", v)], None
+    return d, [], None
+
+
+def ver_ok(v, cons):
+    for op, w in cons:
+        c = vercmp(v, w)
+        if not {"=": c == 0, ">": c > 0, ">=": c >= 0, "<": c < 0, "<=": c <= 0}[op]:
+            return False
+    return True
+
+
+def matches(dep, pkg):
+    """¿el paquete (dict) satisface la dependencia, por su nombre o por 'provides'?"""
+    name, cons, glob = dep
+    for pv in [pkg["pkgver"]] + pkg.get("provides", []):
+        if glob:
+            if any(fnmatch.fnmatchcase(pv, g) for g in _braces(glob)):
+                return True
+        else:
+            n, v = split_pkgver(pv)
+            if n == name and ver_ok(v, cons):
+                return True
+    return False
+
+
+# ------------------------------------------------------------------ rutas dentro de la raiz
+def inroot(root, path, follow_last=False):
+    """Ruta real de `path` DENTRO de root: los enlaces absolutos cuentan desde root,
+    asi un paquete (o un enlace de la imagen) nunca escribe fuera."""
+    parts = [p for p in path.split("/") if p not in ("", ".")]
+    cur, hops = [], 0
+    while parts:
+        p = parts.pop(0)
+        if p == "..":
+            if cur:
+                cur.pop()
+            continue
+        full = os.path.join(root, *cur, p)
+        if os.path.islink(full) and (parts or follow_last):
+            hops += 1
+            if hops > 40:
+                raise Err(f"demasiados enlaces en {path}")
+            t = os.readlink(full)
+            if t.startswith("/"):
+                cur = []
+            parts = [q for q in t.split("/") if q not in ("", ".")] + parts
+            continue
+        cur.append(p)
+    return os.path.join(root, *cur) if cur else root
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+@contextmanager
+def open_pkg(path):
+    """tar en streaming; .xbps y .cpk suelen venir en zstd"""
+    with open(path, "rb") as f:
+        magic = f.read(4)
+    if magic == b"\x28\xb5\x2f\xfd":
+        p = subprocess.Popen(["zstd", "-dqc", "--", path], stdout=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=p.stdout, mode="r|") as t:
+                yield t
+        finally:
+            p.stdout.close()
+            p.kill()
+            p.wait()
+    else:
+        with tarfile.open(path, mode="r|*") as t:
+            yield t
+
+
+def mname(m):
+    n = m.name[2:] if m.name.startswith("./") else m.name.lstrip("/")
+    return n.rstrip("/")
+
+
+META = ("INSTALL", "REMOVE", "props.plist", "files.plist", ".CPK.json")
+
+
+# ------------------------------------------------------------------ estado
+class Cpkgs:
+    def __init__(self, root, config, cache):
+        self.root = os.path.realpath(root)
+        self.var = inroot(self.root, "var/lib/cpkgs", True)
+        self.cache = cache or inroot(self.root, "var/cache/cpkgs", True)
+        self.config = config
+        self.repos, self.virtual = [], {}
+        self.externos, self.espejos = set(), {}          # repos .cpk por internet, y sus otras direcciones
+        self._read_config()
+        self.db = self._load(os.path.join(self.var, "local.json"), {})
+        self._index = None
+
+    def _read_config(self):
+        try:
+            lines = open(self.config).read().splitlines()
+        except OSError:
+            raise Err(f"no puedo leer {self.config}")
+        for ln in lines:
+            w = ln.split("#", 1)[0].split()
+            if not w:
+                continue
+            if w[0] == "repo" and len(w) >= 3:
+                key = w[3] if len(w) > 3 else None
+                if not key and not w[2].startswith("file://"):
+                    raise Err(f"el repo {w[1]} necesita llave (solo file:// puede ir sin)")
+                if not re.match(r"^[a-z0-9][a-z0-9_-]*$", w[1]):
+                    raise Err(f"nombre de repo raro: {w[1]}")
+                self.repos.append((w[1], w[2].rstrip("/"), key))
+                if len(w) > 4 and w[4] == "cpk":
+                    self.externos.add(w[1])
+            elif w[0] == "espejo" and len(w) == 3:
+                self.espejos.setdefault(w[1], []).append(w[2].rstrip("/"))
+            elif w[0] == "virtual" and len(w) == 3:
+                self.virtual[w[1]] = w[2]
+            else:
+                raise Err(f"linea no entendida en {self.config}: {ln}")
+
+    @staticmethod
+    def _load(path, default):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return default
+
+    @staticmethod
+    def _save(path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w") as f:
+            json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path + ".tmp", path)
+
+    def save_db(self):
+        self._save(os.path.join(self.var, "local.json"), self.db)
+
+    def lock(self):
+        os.makedirs(self.var, exist_ok=True)
+        self._lockf = open(os.path.join(self.var, "lock"), "w")
+        try:
+            fcntl.flock(self._lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Err("hay otro cpkgs corriendo")
+
+    def keyfile(self, name):
+        for d in (os.path.join(os.path.dirname(os.path.realpath(self.config)), "keys"),
+                  "/usr/share/cpkgs/keys"):
+            p = os.path.join(d, name)
+            if os.path.isfile(p):
+                return p
+        raise Err(f"no encuentro la llave {name}")
+
+    def repo_path(self, url):
+        p = url[len("file://"):]
+        return inroot(self.root, p, True)
+
+    # -------------------------------------------------------------- repos
+    def fetch(self, url, dest, intentos=3, espera=60):
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        tmp = dest + ".part"
+        for intento in range(1, intentos + 1):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "cpkgs/0.1"})
+                with urllib.request.urlopen(req, timeout=espera) as r, open(tmp, "wb") as f:
+                    shutil.copyfileobj(r, f, 1 << 20)
+                    want = r.headers.get("Content-Length")
+                if want and os.path.getsize(tmp) != int(want):
+                    raise OSError("descarga incompleta")
+                os.replace(tmp, dest)
+                return
+            except (urllib.error.URLError, OSError) as e:
+                if intento == intentos:
+                    raise Err(f"no pude bajar {url}: {e}")
+
+    def direcciones(self, name, url):
+        return [url] + self.espejos.get(name, [])
+
+    def lee_externo(self, name, url, key):
+        """Indice de un repo .cpk: 'CPKREPO1 <firma en base64>' y en la siguiente linea el JSON firmado.
+        Se prueba cada direccion; lo que no traiga la firma correcta no cuenta. None = quedarse con lo que habia."""
+        raw = os.path.join(self.var, "sync", name + ".cpkrepo")
+        fser = os.path.join(self.var, "sync", name + ".serie")
+        vieja = self._load(fser, 0)
+        for u in self.direcciones(name, url):
+            try:
+                self.fetch(f"{u}/repo.cpkrepo", raw, 2, 90)      # el plan gratis de Render tarda ~1 min en despertar
+                with open(raw, "rb") as f:
+                    cab, _, cuerpo = f.read().partition(b"\n")
+                if not cab.startswith(b"CPKREPO1 "):
+                    raise Err("no es un repo de CarlOS")
+                self.verifica(key, base64.b64decode(cab[9:]), cuerpo)
+                d = json.loads(cuerpo)
+                if d.get("nombre") != name:
+                    raise Err(f"es el indice de otro repo ({d.get('nombre')})")
+                if d["serie"] < vieja:
+                    raise Err("es un indice mas viejo que el que ya tenias")
+                for n, p in d["paquetes"].items():
+                    if split_pkgver(p["pkgver"])[0] != n or len(p["filename-sha256"]) != 64:
+                        raise Err(f"paquete mal hecho en el indice: {n}")
+                self._save(fser, d["serie"])
+                return d["paquetes"]
+            except (Err, ValueError, KeyError, TypeError) as e:
+                warn(f"repo {name}, {u}: {e}")
+            finally:
+                if os.path.exists(raw):
+                    os.unlink(raw)
+        return None
+
+    def verifica(self, key, firma, datos):
+        with tempfile.TemporaryDirectory() as t:
+            for n, b in (("firma", firma), ("datos", datos)):
+                with open(os.path.join(t, n), "wb") as f:
+                    f.write(b)
+            r = subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.keyfile(key), "-signature",
+                                os.path.join(t, "firma"), os.path.join(t, "datos")], capture_output=True)
+        if r.returncode:
+            raise Err("FIRMA INVALIDA")
+
+    def sync(self):
+        for name, url, key in self.repos:
+            out = os.path.join(self.var, "sync", name + ".json")
+            if url.startswith("file://"):
+                src = os.path.join(self.repo_path(url), name + ".json")
+                if not os.path.isfile(src):
+                    warn(f"repo {name}: no existe {src}, lo salto")
+                    continue
+                idx = self._load(src, {})
+            elif name in self.externos:
+                idx = self.lee_externo(name, url, key)
+                if idx is None:                          # que un repo externo caido no estorbe a los demas
+                    warn(f"repo {name}: sigo con la lista que ya tenia")
+                    continue
+            else:
+                raw = os.path.join(self.var, "sync", name + ".repodata")
+                self.fetch(f"{url}/{ARCH}-repodata", raw)
+                idx = None
+                with open_pkg(raw) as t:
+                    for m in t:
+                        if mname(m) == "index.plist":
+                            idx = plistlib.loads(t.extractfile(m).read())
+                os.unlink(raw)
+                if not idx:
+                    raise Err(f"repo {name}: indice vacio")
+                keep = ("pkgver", "architecture", "run_depends", "provides", "conflicts",
+                        "replaces", "reverts", "shlib-requires", "shlib-provides",
+                        "filename-sha256", "filename-size", "installed_size", "short_desc")
+                idx = {n: {k: p[k] for k in keep if k in p} for n, p in idx.items()}
+            self._save(out, idx)
+            msg(f"{name}: {len(idx)} paquetes")
+        self._index = None
+
+    @property
+    def index(self):
+        if self._index is None:
+            self._index = []
+            for name, url, key in self.repos:
+                p = os.path.join(self.var, "sync", name + ".json")
+                self._index.append((name, self._load(p, {})))
+            if not any(ix for _, ix in self._index):
+                raise Err("no hay listas de paquetes: corre  cpkgs -Sy")
+        return self._index
+
+    def find(self, name):
+        for repo, ix in self.index:
+            if name in ix:
+                return dict(ix[name], name=name, repo=repo)
+        return None
+
+    def candidate(self, dep):
+        name, cons, glob = dep
+        if name:
+            p = self.find(name)
+            if p and matches(dep, p):
+                return p
+            if name in self.virtual:
+                p = self.find(self.virtual[name])
+                if p and matches(dep, p):
+                    return p
+        for repo, ix in self.index:
+            found = sorted((n for n, p in ix.items() if matches(dep, p)),
+                           key=lambda n: (n.startswith("busybox"), len(n), n))
+            if found:
+                return dict(ix[found[0]], name=found[0], repo=repo)
+        return None
+
+    # -------------------------------------------------------------- resolver
+    def resolve(self, wanted, upgrade=False, reinstall=False):
+        """devuelve (plan en orden de instalacion, nombres a quitar por 'replaces')"""
+        plan, order, visiting = {}, [], set()
+
+        def final(n):
+            return plan.get(n) or self.db.get(n)
+
+        def add(pkg, chain):
+            n = pkg["name"]
+            if n in visiting:
+                return                                   # ciclo de dependencias
+            if n in plan:
+                return
+            visiting.add(n)
+            plan[n] = pkg
+            for d in pkg.get("run_depends", []):
+                need(parse_dep(d), chain + [n], d)
+            visiting.discard(n)
+            order.append(n)
+
+        def need(dep, chain, text):
+            name = dep[0]
+            # ya cubierta por algo planeado o instalado (el planeado manda)
+            if name and name in plan and matches(dep, plan[name]):
+                return
+            if any(matches(dep, p) for p in plan.values()):
+                return
+            if any(matches(dep, p) for n, p in self.db.items() if n not in plan):
+                return
+            c = self.candidate(dep)
+            if not c:
+                raise Err(f"no hay quien cumpla '{text}' (lo pide {' -> '.join(chain) or 'tu'})")
+            if c["name"] in plan:
+                raise Err(f"'{text}' choca con la version de {c['name']} que se va a instalar")
+            add(c, chain)
+
+        def newer(n):
+            new, old = self.find(n), self.db[n]
+            if not new:
+                return None
+            ov, nv = split_pkgver(old["pkgver"])[1], split_pkgver(new["pkgver"])[1]
+            if vercmp(nv, ov) > 0 or (ov in new.get("reverts", []) and nv != ov):
+                return new
+            return None
+
+        if upgrade:
+            for n in sorted(self.db):
+                u = newer(n)
+                if u:
+                    add(u, [])
+        for w in wanted:
+            dep = parse_dep(w)
+            name = dep[0]
+            if name and name in self.db and not dep[1]:
+                u = newer(name) or (reinstall and self.find(name))
+                if u:
+                    add(u, [])
+                continue
+            if name and self.find(name) and matches(dep, self.find(name)):
+                add(self.find(name), [])
+            else:
+                need(dep, [], w)
+
+        # reemplazos
+        remove = set()
+        for n, p in plan.items():
+            for r in p.get("replaces", []):
+                rd = parse_dep(r)
+                for old, op in self.db.items():
+                    if old != n and old not in plan and rd[0] == old and matches(rd, op):
+                        remove.add(old)
+        state = {n: final(n) for n in set(plan) | set(self.db) if n not in remove}
+        # conflictos
+        for n, p in plan.items():
+            for c in p.get("conflicts", []):
+                cd = parse_dep(c)
+                for m, q in state.items():
+                    if m != n and matches(cd, q):
+                        raise Err(f"{n} choca con {m}")
+        # las librerias que pide cada quien siguen existiendo
+        libs = {s for p in state.values() for s in p.get("shlib-provides", [])}
+        antes = {s for p in self.db.values() for s in p.get("shlib-provides", [])}
+        rotos = [(n, s) for n, p in state.items() for s in p.get("shlib-requires", [])
+                 if s not in libs and (n in plan or s in antes)]
+        if rotos:
+            n, s = rotos[0]
+            raise Err(f"{n} necesita {s} y quedaria sin ella: actualiza todo con  cpkgs -Syu")
+        order.sort(key=lambda n: n != "base-files")      # crea /bin, /lib... antes que nadie
+        return [plan[n] for n in order], remove
+
+    # -------------------------------------------------------------- descargar
+    def download(self, pkg):
+        repo = {r[0]: r for r in self.repos}[pkg["repo"]]
+        _, url, key = repo
+        externo = pkg["repo"] in self.externos
+        ext = "cpk" if externo or url.startswith("file://") else "xbps"
+        fname = f"{pkg['pkgver']}.{pkg['architecture']}.{ext}"
+        if "/" in fname:
+            raise Err(f"nombre raro en el repo: {fname!r}")
+        if url.startswith("file://"):
+            path = os.path.join(self.repo_path(url), fname)
+            if not os.path.isfile(path) or sha256(path) != pkg["filename-sha256"]:
+                raise Err(f"{fname}: falta o no coincide con el indice (corre cpkgs -Sy)")
+            return path
+        path = os.path.join(self.cache, fname)
+        if externo:                                      # la suma viene en el indice, y el indice va firmado
+            if os.path.isfile(path) and sha256(path) == pkg["filename-sha256"]:
+                return path
+            for u in self.direcciones(pkg["repo"], url):
+                try:
+                    self.fetch(f"{u}/{fname}", path, 2, 90)
+                    if sha256(path) == pkg["filename-sha256"]:
+                        return path
+                    os.unlink(path)
+                    raise Err("la suma sha256 no coincide")
+                except Err as e:
+                    warn(f"{fname}: {e}")
+            raise Err(f"{fname}: ninguna direccion del repo {pkg['repo']} lo tiene bien (prueba cpkgs -Sy)")
+        for intento in (1, 2):
+            if not os.path.isfile(path) or sha256(path) != pkg["filename-sha256"]:
+                self.fetch(f"{url}/{fname}", path)
+            if sha256(path) == pkg["filename-sha256"]:
+                break
+            os.unlink(path)
+        else:
+            raise Err(f"{fname}: la suma sha256 no coincide")
+        sig = path + ".sig2"
+        for intento in (1, 2):
+            if not os.path.isfile(sig):
+                self.fetch(f"{url}/{fname}.sig2", sig)
+            r = subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.keyfile(key),
+                                "-signature", sig, path], capture_output=True)
+            if r.returncode == 0:
+                return path
+            os.unlink(sig)
+        raise Err(f"{fname}: FIRMA INVALIDA, no se instala")
+
+    # -------------------------------------------------------------- archivos
+    def filelist(self, name):
+        return self._load(os.path.join(self.var, "files", name + ".json"), [])
+
+    def owners(self, skip=()):
+        own = {}
+        for n in self.db:
+            if n not in skip:
+                for f in self.filelist(n):
+                    own[inroot(self.root, f)] = n
+        return own
+
+    def check_files(self, plan, paths, remove):
+        own = self.owners(skip={p["name"] for p in plan} | remove)
+        seen = {}
+        for pkg, path in zip(plan, paths):
+            with open_pkg(path) as t:
+                for m in t:
+                    n = mname(m)
+                    if not n or n in META or m.isdir():
+                        continue
+                    if ".." in n.split("/"):
+                        raise Err(f"{pkg['name']}: ruta peligrosa en el paquete: {n}")
+                    d = inroot(self.root, n)
+                    other = own.get(d) or seen.get(d)
+                    if other and other != pkg["name"]:
+                        raise Err(f"{pkg['name']} y {other} traen el mismo archivo: /{n}")
+                    seen[d] = pkg["name"]
+
+    def extract(self, pkg, path):
+        name, old = pkg["name"], self.db.get(pkg["name"], {})
+        files, scripts, props = [], {}, {}
+        conf_hash = {}
+        root_uid = os.geteuid() == 0
+        dirs = []
+        with open_pkg(path) as t:
+            for m in t:
+                n = mname(m)
+                if not n:
+                    continue
+                if n in META:
+                    data = t.extractfile(m).read()
+                    if n == "props.plist":
+                        props = plistlib.loads(data)
+                    elif n == ".CPK.json":
+                        props = json.loads(data)
+                    elif n in ("INSTALL", "REMOVE"):
+                        scripts[n] = data
+                    continue
+                dest = inroot(self.root, n)
+                confs = {c.lstrip("/") for c in props.get("conf_files", [])}
+                if m.isdir():
+                    if os.path.islink(dest):
+                        if os.path.isdir(inroot(self.root, n, True)):
+                            continue                      # /bin -> usr/bin ya existe
+                        os.unlink(dest)
+                    if not os.path.isdir(dest):
+                        os.makedirs(dest)
+                        dirs.append((dest, m))
+                    continue
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                files.append(n)
+                if os.path.isdir(dest) and not os.path.islink(dest):
+                    if os.listdir(dest):
+                        warn(f"{name}: /{n} es una carpeta con cosas, no la toco")
+                        continue
+                    os.rmdir(dest)
+                tmp = dest + ".cpkgs-tmp"
+                if os.path.lexists(tmp):
+                    os.unlink(tmp)
+                if m.issym():
+                    os.symlink(m.linkname, tmp)
+                elif m.islnk():
+                    os.link(inroot(self.root, m.linkname[2:] if m.linkname.startswith("./")
+                                   else m.linkname), tmp, follow_symlinks=False)
+                elif m.isreg():
+                    with open(tmp, "xb") as f:
+                        shutil.copyfileobj(t.extractfile(m), f, 1 << 20)
+                else:
+                    files.pop()
+                    continue                              # nodos de dispositivo: no
+                if root_uid and not m.islnk():
+                    os.lchown(tmp, m.uid, m.gid)
+                if m.isreg():
+                    os.chmod(tmp, m.mode & 0o7777)        # despues del chown (setuid)
+                    os.utime(tmp, (m.mtime, m.mtime))
+                    for k, v in m.pax_headers.items():
+                        if k.startswith("SCHILY.xattr.") and root_uid:
+                            try:
+                                os.setxattr(tmp, k[13:], v.encode("utf-8", "surrogateescape"))
+                            except OSError:
+                                pass
+                    if n in confs:
+                        conf_hash[n] = sha256(tmp)
+                        if os.path.isfile(dest) and not os.path.islink(dest):
+                            mine = sha256(dest)
+                            prev = old.get("conf_hash", {}).get(n)
+                            if mine != conf_hash[n] and mine != prev:
+                                if conf_hash[n] != prev:  # cambiaste tu y cambio el paquete
+                                    os.replace(tmp, dest + ".new")
+                                    warn(f"/{n} lo habias cambiado: la version nueva queda en /{n}.new")
+                                else:
+                                    os.unlink(tmp)
+                                continue
+                os.replace(tmp, dest)
+        for d, m in dirs:
+            if root_uid:
+                os.chown(d, m.uid, m.gid)
+            os.chmod(d, m.mode & 0o7777)
+
+        # lo que la version anterior tenia y esta ya no
+        gone = set(self.filelist(name)) - set(files)
+        if gone:
+            keep = [p.lstrip("/") for p in props.get("preserve", [])]
+            self.delete_files(gone, skip={name}, keep=keep)
+        self._save(os.path.join(self.var, "files", name + ".json"), files)
+        sdir = os.path.join(self.var, "scripts")
+        os.makedirs(sdir, exist_ok=True)
+        for kind in ("INSTALL", "REMOVE"):
+            p = os.path.join(sdir, f"{name}.{kind}")
+            if kind in scripts:
+                with open(p, "wb") as f:
+                    f.write(scripts[kind])
+                os.chmod(p, 0o755)
+            elif os.path.exists(p):
+                os.unlink(p)
+        rec = {k: pkg[k] for k in ("pkgver", "run_depends", "provides", "conflicts",
+                                   "shlib-requires", "shlib-provides", "repo",
+                                   "short_desc", "installed_size") if k in pkg}
+        rec["alternatives"] = props.get("alternatives", {})
+        rec["conf_hash"] = conf_hash
+        rec["explicit"] = old.get("explicit", False)
+        rec["pending"] = "update" if old else "install"   # falta configurar
+        self.db[name] = rec
+        self.save_db()
+
+    def delete_files(self, files, skip=(), keep=()):
+        own = self.owners(skip=set(skip))
+        dirs = set()
+        for f in sorted(files, reverse=True):
+            if any(fnmatch.fnmatchcase(f, k) for k in keep):
+                continue
+            d = inroot(self.root, f)
+            if d in own:
+                continue
+            if os.path.islink(d) or os.path.isfile(d):
+                os.unlink(d)
+                dirs.add(os.path.dirname(f))
+        for d in sorted(dirs, key=len, reverse=True):
+            while d and d not in ("usr", "usr/bin", "usr/lib", "usr/share", "etc", "var", "boot"):
+                p = inroot(self.root, d)
+                try:
+                    if os.path.islink(p):
+                        break
+                    os.rmdir(p)
+                except OSError:
+                    break
+                d = os.path.dirname(d)
+
+    # -------------------------------------------------------------- configurar
+    def run_in_root(self, argv):
+        """corre algo DENTRO del sistema. En otra raiz: chroot con /dev /proc /sys en un
+        espacio de montajes privado (al salir el kernel quita los montajes solo)."""
+        env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root",
+               "TERM": os.environ.get("TERM", "linux"), "LC_ALL": "C"}
+        if self.root == "/":
+            return subprocess.run(argv, cwd="/", env=env).returncode
+        sh = ('R=$1; shift; mkdir -p "$R/dev" "$R/proc" "$R/sys" "$R/run" "$R/tmp" && '
+              'mount --rbind /dev "$R/dev" && mount -t proc proc "$R/proc" && '
+              'mount --rbind /sys "$R/sys" && mount -t tmpfs tmpfs "$R/run" && '
+              'mount -t tmpfs -o mode=1777 tmpfs "$R/tmp" && exec chroot "$R" "$@"')
+        return subprocess.run(["unshare", "--mount", "--propagation", "private",
+                               "sh", "-c", sh, "sh", self.root] + argv, env=env).returncode
+
+    def can_run(self):
+        if not os.path.exists(inroot(self.root, "usr/bin/sh", True)):
+            return "todavia no hay /usr/bin/sh"
+        if os.geteuid() != 0:
+            return "hace falta ser root"
+        return None
+
+    def script(self, name, kind, action, update):
+        p = os.path.join(self.var, "scripts", f"{name}.{kind}")
+        if not os.path.exists(p):
+            return 0
+        ver = split_pkgver(self.db[name]["pkgver"])[1]
+        inside = "/" + os.path.relpath(p, self.root)
+        return self.run_in_root(["/usr/bin/sh", inside, action, name, ver,
+                                 "yes" if update else "no", "/etc/cpkgs/cpkgs.conf", ARCH])
+
+    def alternatives(self):
+        """/usr/bin/sh -> dash, etc. Se queda con el proveedor que ya estaba."""
+        state_path = os.path.join(self.var, "alternatives.json")
+        state = self._load(state_path, {})
+        groups = {}
+        for n, p in self.db.items():
+            for g, links in p.get("alternatives", {}).items():
+                groups.setdefault(g, {})[n] = links
+
+        def linkpath(spec):
+            link, target = spec.split(":", 1)
+            if not link.startswith("/"):
+                link = os.path.join(os.path.dirname(target), link)
+            return link, target
+
+        for g in set(groups) | set(state):
+            prov = groups.get(g, {})
+            old = state.get(g)
+            new = old["pkg"] if old and old["pkg"] in prov else next(iter(prov), None)
+            links = [linkpath(s) for s in prov.get(new, [])]
+            if old:
+                for link, target in old["links"]:
+                    d = inroot(self.root, link)
+                    if os.path.islink(d) and link not in [x for x, _ in links]:
+                        os.unlink(d)
+            for link, target in links:
+                d = inroot(self.root, link)
+                if os.path.lexists(d) and not os.path.islink(d):
+                    continue
+                os.makedirs(os.path.dirname(d), exist_ok=True)
+                if os.path.islink(d):
+                    os.unlink(d)
+                rel = os.path.relpath(target, os.path.dirname(link)) if target.startswith("/") else target
+                os.symlink(rel, d)
+            if new:
+                state[g] = {"pkg": new, "links": links}
+            else:
+                state.pop(g, None)
+        self._save(state_path, state)
+
+    def configure(self, names):
+        self.alternatives()
+        why = self.can_run()
+        if why:
+            warn(f"quedan sin configurar {len(names)} paquetes ({why})")
+            return 1
+        bad = []
+        for n in names:
+            upd = self.db[n].get("pending") == "update"
+            if self.script(n, "INSTALL", "post", upd) != 0:
+                bad.append(n)
+            else:
+                self.db[n].pop("pending", None)
+                self.save_db()
+        if os.path.exists(inroot(self.root, "usr/bin/ldconfig", True)):
+            self.run_in_root(["/usr/bin/ldconfig"])
+        hooks = inroot(self.root, "etc/cpkgs/hooks.d", True)   # ajustes de la distro
+        for h in sorted(os.listdir(hooks)) if os.path.isdir(hooks) else []:
+            if self.run_in_root(["/usr/bin/sh", "/etc/cpkgs/hooks.d/" + h]) != 0:
+                warn(f"fallo el gancho {h}")
+        if bad:
+            warn("fallo la configuracion de: " + " ".join(bad))
+        return 1 if bad else 0
+
+    # -------------------------------------------------------------- operaciones
+    def install(self, wanted, upgrade=False, reinstall=False, yes=False, only_print=False,
+                asdeps=False):
+        plan, remove = self.resolve(wanted, upgrade, reinstall)
+        explicit = set()
+        for w in wanted:
+            d = parse_dep(w)
+            for n, p in list(self.db.items()) + [(p["name"], p) for p in plan]:
+                if d[0] == n or (not self.find(d[0] or "") and matches(d, p)):
+                    explicit.add(n)
+        pend = [n for n, p in self.db.items() if p.get("pending")]
+        if not plan and not remove:
+            if not asdeps:
+                for n in explicit:
+                    self.db[n]["explicit"] = True
+                self.save_db()
+            msg("no hay nada que hacer")
+            return self.configure(pend) if pend and not only_print else 0
+        down = sum(p.get("filename-size", 0) for p in plan)
+        inst = sum(p.get("installed_size", 0) for p in plan)
+        msg(f"{len(plan)} paquetes, {down / 1e6:.1f} MB a bajar, {inst / 1e6:.1f} MB instalados")
+        for p in plan:
+            old = self.db.get(p["name"])
+            flecha = f"{split_pkgver(old['pkgver'])[1]} -> " if old else ""
+            print(f"  {p['repo']}/{p['name']} {flecha}{split_pkgver(p['pkgver'])[1]}")
+        for n in sorted(remove):
+            print(f"  (se quita {n}: lo reemplaza otro)")
+        if only_print:
+            return 0
+        if not yes and input("¿Continuar? [S/n] ").strip().lower() not in ("", "s", "si", "y"):
+            return 1
+        paths = []
+        for i, p in enumerate(plan, 1):
+            print(f"  [{i}/{len(plan)}] {p['pkgver']}", flush=True)
+            paths.append(self.download(p))               # TODO verificado antes de tocar nada
+        msg("revisando archivos...")
+        self.check_files(plan, paths, remove)
+        for n in remove:
+            self.remove_one(n)
+        msg("instalando...")
+        can = self.can_run() is None
+        for p, path in zip(plan, paths):
+            was = p["name"] in self.db
+            self.extract(p, path)
+            if p["name"] in explicit and not asdeps:
+                self.db[p["name"]]["explicit"] = True
+            if was and can:
+                self.script(p["name"], "INSTALL", "pre", True)
+        self.save_db()
+        msg("configurando...")
+        order = [p["name"] for p in plan]
+        return self.configure([n for n in pend if n not in order and n in self.db] + order)
+
+    def remove_one(self, n):
+        can = self.can_run() is None
+        if can:
+            self.script(n, "REMOVE", "pre", False)
+        files = self.filelist(n)
+        conf = self.db[n].get("conf_hash", {})
+        keep = []
+        for f, h in conf.items():                        # tus cambios no se borran
+            d = inroot(self.root, f)
+            if os.path.isfile(d) and sha256(d) != h:
+                keep.append(f.replace("[", "[[]"))
+        if can:
+            self.script(n, "REMOVE", "post", False)
+        self.delete_files(files, skip={n}, keep=keep)
+        for p in [f"files/{n}.json", f"scripts/{n}.INSTALL", f"scripts/{n}.REMOVE"]:
+            try:
+                os.unlink(os.path.join(self.var, p))
+            except FileNotFoundError:
+                pass
+        del self.db[n]
+        self.save_db()
+
+    def broken_by(self, gone):
+        """paquetes que quedarian sin una dependencia si se quita `gone`"""
+        rest = {n: p for n, p in self.db.items() if n not in gone}
+        bad = []
+        for n, p in rest.items():
+            for d in p.get("run_depends", []):
+                dep = parse_dep(d)
+                if not any(matches(dep, q) for q in rest.values()) \
+                        and any(matches(dep, self.db[g]) for g in gone):
+                    bad.append(n)
+        return sorted(set(bad))
+
+    def remove(self, names, recursive=False, yes=False, only_print=False):
+        for n in names:
+            if n not in self.db:
+                raise Err(f"{n} no esta instalado")
+        gone = set(names)
+        if recursive:
+            candidates, queue = set(), list(names)
+            while queue:
+                for d in self.db[queue.pop()].get("run_depends", []):
+                    dep = parse_dep(d)
+                    for m, q in self.db.items():
+                        if m not in candidates and m not in gone and matches(dep, q) \
+                                and not q.get("explicit"):
+                            candidates.add(m)
+                            queue.append(m)
+            gone |= candidates
+            while True:                                  # quitar lo que otro todavia usa
+                rest = [p for n, p in self.db.items() if n not in gone]
+                used = {m for m in gone - set(names)
+                        if any(matches(parse_dep(d), self.db[m])
+                               for p in rest for d in p.get("run_depends", []))}
+                if not used:
+                    break
+                gone -= used
+        bad = self.broken_by(gone)
+        if bad:
+            raise Err("no se puede: lo necesitan " + " ".join(bad[:12]))
+        msg("se van a borrar: " + " ".join(sorted(gone)))
+        if only_print:
+            return 0
+        if not yes and input("¿Continuar? [s/N] ").strip().lower() not in ("s", "si", "y"):
+            return 1
+        for n in sorted(gone, key=lambda x: x not in names):
+            self.remove_one(n)
+        self.alternatives()
+        return 0
+
+
+# ------------------------------------------------------------------ linea de comandos
+def main(argv):
+    root, config, cache = "/", None, None
+    op, flags, args = None, set(), []
+    it = iter(argv)
+    for a in it:
+        if a in ("--root", "--config", "--cache"):
+            v = next(it, None)
+            if v is None:
+                raise Err(f"{a} necesita un valor")
+            if a == "--root":
+                root = v
+            elif a == "--config":
+                config = v
+            else:
+                cache = os.path.abspath(v)
+        elif a in ("-y", "--noconfirm"):
+            flags.add("yes")
+        elif a in ("-p", "--print"):
+            flags.add("print")
+        elif a in ("--reinstall", "--asdeps"):
+            flags.add(a[2:])
+        elif a == "--reconfigure":
+            op = "reconfigure"
+        elif a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        elif re.match(r"^-[SRQ][a-z]*$", a) and op is None:
+            op = a[1:]
+        elif a.startswith("-"):
+            raise Err(f"opcion desconocida: {a}")
+        else:
+            args.append(a)
+    if not op:
+        print(__doc__)
+        return 1
+    if config is None:
+        here = os.path.join(os.path.dirname(os.path.realpath(__file__)), "cpkgs.conf")
+        config = here if os.path.isfile(here) else "/etc/cpkgs/cpkgs.conf"
+    c = Cpkgs(root, config, cache)
+    yes, pr = "yes" in flags, "print" in flags
+
+    if op == "reconfigure" or op[0] == "R" or (op[0] == "S" and op[1:] not in ("s", "i")):
+        if root == "/" and os.geteuid() != 0 and not pr:
+            os.execvp("sudo", ["sudo", sys.executable, os.path.realpath(__file__)] + argv)
+        if not pr:
+            c.lock()
+            c.db = c._load(os.path.join(c.var, "local.json"), {})
+
+    if op == "reconfigure":
+        for n in args:
+            if n not in c.db:
+                raise Err(f"{n} no esta instalado")
+            c.db[n]["pending"] = "update"
+        return c.configure(args)
+    if op == "Ss":
+        for repo, ix in c.index:
+            for n in sorted(ix):
+                d = ix[n].get("short_desc", "")
+                if all(w.lower() in (n + " " + d).lower() for w in args):
+                    mark = " [instalado]" if n in c.db else ""
+                    print(f"{repo}/{n} {split_pkgver(ix[n]['pkgver'])[1]}{mark}\n    {d}")
+        return 0
+    if op == "Si":
+        for n in args:
+            p = c.find(n)
+            if not p:
+                raise Err(f"no existe {n}")
+            for k in ("repo", "pkgver", "short_desc", "installed_size", "run_depends", "provides"):
+                v = p.get(k, "")
+                print(f"{k:15} {' '.join(v) if isinstance(v, list) else v}")
+        return 0
+    if op[0] == "S":
+        rest = op[1:]
+        if set(rest) - set("yu"):
+            raise Err(f"operacion desconocida: -{op}")
+        if "y" in rest:
+            c.sync()
+        if not args and "u" not in rest:
+            if "y" in rest:
+                return 0
+            raise Err("¿que instalo?")
+        return c.install(args, "u" in rest, "reinstall" in flags, yes, pr, "asdeps" in flags)
+    if op in ("R", "Rs"):
+        if not args:
+            raise Err("¿que borro?")
+        return c.remove(args, op == "Rs", yes, pr)
+    if op == "Q":
+        for n in sorted(c.db):
+            if not args or any(a in n for a in args):
+                print(n, split_pkgver(c.db[n]["pkgver"])[1])
+        return 0
+    if op == "Qq":
+        missing = [a for a in args if a not in c.db]
+        for n in (args or sorted(c.db)):
+            if n in c.db:
+                print(n)
+        return 1 if missing else 0
+    if op in ("Qi", "Ql"):
+        for n in args:
+            if n not in c.db:
+                raise Err(f"{n} no esta instalado")
+            if op == "Ql":
+                for f in c.filelist(n):
+                    print(n, "/" + f)
+            else:
+                for k, v in c.db[n].items():
+                    if k not in ("conf_hash", "alternatives"):
+                        print(f"{k:15} {' '.join(v) if isinstance(v, list) else v}")
+        return 0
+    if op == "Qo":
+        own = c.owners()
+        rc = 0
+        for a in args:
+            n = own.get(inroot(c.root, a))
+            print(f"{a}: {n}" if n else f"{a}: de ningun paquete")
+            rc |= not n
+        return rc
+    raise Err(f"operacion desconocida: -{op}")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Err as e:
+        print(f"\033[1;91mcpkgs: error:\033[0m {e}", file=sys.stderr)
+        sys.exit(1)
+    except (KeyboardInterrupt, EOFError):
+        print("\ncancelado", file=sys.stderr)
+        sys.exit(130)
+    except BrokenPipeError:
+        sys.exit(0)

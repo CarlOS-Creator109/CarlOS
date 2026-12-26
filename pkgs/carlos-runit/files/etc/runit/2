@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# CarlOS, runit etapa 2: runsvdir vigila todo lo que haya en /var/service (si algo se cae, lo levanta)
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+exec runsvdir -P "${CARLOS_SVDIR:-/var/service}" 'log: ...........................................................'

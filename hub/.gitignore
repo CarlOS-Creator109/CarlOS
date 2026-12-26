@@ -1,0 +1,9 @@
+/salida/
+/raiz/
+/tmp/
+/cache/
+/fuentes/
+__pycache__/
+# por si acaso: ninguna llave, menos la publica
+*.pem
+!/llave-publica.pem

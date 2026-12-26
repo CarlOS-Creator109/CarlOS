@@ -1,0 +1,35 @@
+# Tema de GRUB de CarlOS (normal): fondo de Cain, menu en el cielo, cuenta atras en el pasto
+desktop-image: "fondo.png"
+desktop-color: "#00aaff"
+title-text: ""
+message-font: "DejaVu Sans Regular 18"
+terminal-font: "DejaVu Sans Regular 18"
+
++ boot_menu {
+    left = 12%
+    top = 36%
+    width = 76%
+    height = 31%
+    item_font = "DejaVu Sans Regular 18"
+    selected_item_font = "DejaVu Sans Regular 18"
+    item_color = "#00253a"
+    selected_item_color = "#ffffff"
+    item_height = 24
+    item_padding = 5
+    item_spacing = 3
+    icon_width = 0
+    icon_height = 0
+    item_icon_space = 0
+    selected_item_pixmap_style = "select_*.png"
+}
+
++ label {
+    id = "__timeout__"
+    top = 90%
+    left = 0
+    width = 100%
+    align = "center"
+    font = "DejaVu Sans Regular 18"
+    color = "#ffffff"
+    text = "Arranca solo en %d s"
+}

@@ -1,6 +1,4 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# si no eres root, se lo pide a sudo
-[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
-sync
-exec systemctl reboot -ff
+# reinicia CarlOS (si no eres root, se lo pide a sudo)
+exec /usr/lib/carlos/parar reboot

@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""cpkgs-build SALIDA DIR...  compila cada DIR/receta a .cpk y arma SALIDA/carlos.json"""
+import hashlib, io, json, os, shutil, subprocess, sys, tarfile, tempfile
+
+SH = r'''
+set -e
+cd "$2"
+startdir=$PWD; srcdir=$1/src; pkgdir=$1/pkg
+mkdir -p "$srcdir" "$pkgdir"
+source ./receta
+cd "$srcdir"
+if declare -F pkgver >/dev/null; then v=$(pkgver); else v=$pkgver; fi
+if declare -F build >/dev/null; then ( build ) >&2; fi
+( cd "$srcdir"; package ) >&2
+printf '%s\0' "$pkgname" "$v" "$pkgrel" "$pkgdesc" "${arch[0]}" "${depends[*]}" "${backup[*]}"
+'''
+
+def root_owner(t):
+    t.uid = t.gid = 0
+    t.uname = t.gname = "root"
+    return t
+
+def build(out, d):
+    with tempfile.TemporaryDirectory() as tmp:
+        r = subprocess.run(["bash", "-c", SH, "sh", tmp, os.path.abspath(d)], stdout=subprocess.PIPE)
+        if r.returncode:
+            sys.exit(f"cpkgs-build: fallo la receta de {d}")
+        name, ver, rel, desc, arch, deps, backup = r.stdout.decode().split("\0")[:7]
+        arch = "noarch" if arch == "any" else arch
+        pkgver = f"{name}-{ver}_{rel}"
+        pkgdir = os.path.join(tmp, "pkg")
+        meta = {"conf_files": ["/" + b for b in backup.split()]}
+        size = sum(os.lstat(os.path.join(a, f)).st_size for a, _, fs in os.walk(pkgdir) for f in fs)
+        path = os.path.join(out, f"{pkgver}.{arch}.cpk")
+        with open(path, "wb") as f:
+            z = subprocess.Popen(["zstd", "-qc", "-10"], stdin=subprocess.PIPE, stdout=f)
+            with tarfile.open(fileobj=z.stdin, mode="w|", format=tarfile.PAX_FORMAT) as t:
+                data = json.dumps(meta).encode()
+                info = tarfile.TarInfo(".CPK.json")
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+                for entry in sorted(os.listdir(pkgdir)):
+                    t.add(os.path.join(pkgdir, entry), entry, filter=root_owner)
+            z.stdin.close()
+            if z.wait():
+                sys.exit("cpkgs-build: fallo zstd")
+        with open(path, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        print(f"  {pkgver}.{arch}.cpk")
+        return name, {"pkgver": pkgver, "architecture": arch, "short_desc": desc,
+                      "run_depends": [x if any(c in x for c in "<>") else x + ">=0" for x in deps.split()],
+                      "conf_files": meta["conf_files"], "installed_size": size,
+                      "filename-sha256": digest, "filename-size": os.path.getsize(path)}
+
+if len(sys.argv) < 3:
+    sys.exit(__doc__)
+out = os.path.abspath(sys.argv[1])
+os.makedirs(out, exist_ok=True)
+index = dict(build(out, d) for d in sys.argv[2:])
+with open(os.path.join(out, "carlos.json"), "w") as f:
+    json.dump(index, f, indent=1)

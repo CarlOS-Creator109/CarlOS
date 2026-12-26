@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# vlogger de mentira (el de Void viene en runit-void): los servicios de Void mandan su salida
+# aqui con "vlogger -t NOMBRE ...". La guardamos en /var/log/carlos/NOMBRE.log.
+tag=servicio
+while [ $# -gt 0 ]; do
+    case $1 in -t) tag=$2; shift ;; esac
+    shift
+done
+mkdir -p /var/log/carlos
+exec cat >> "/var/log/carlos/$tag.log"

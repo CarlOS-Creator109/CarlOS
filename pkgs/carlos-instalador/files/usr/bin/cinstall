@@ -10,7 +10,8 @@
 #   USUARIO=nombre CLAVE=... [EQUIPO=carlos] [AUTOLOGIN=si|no] [SWAP_GB=2]
 #   [GRUB=si|no] [ZONA=America/Mexico_City] [CINSTALL_SRC=/ruta] [CINSTALL_KARGS=...]
 #   [IDIOMA=es_MX.UTF-8] [TECLADO=latam] [EXTRAS="csound cnet cmedia"]
-VERSION=0.2
+# O: cinstall --env-file ARCHIVO   (mismas variables, una NOMBRE='valor' por linea; lo usa cinstall-gui)
+VERSION=0.4
 set -u
 SRC=${CINSTALL_SRC:-/run/carlos/lower}
 T=/mnt/carlos-instalar
@@ -18,7 +19,17 @@ LOG=/tmp/cinstall.log
 AUTO=${CINSTALL_AUTO:-}
 TITLE="Instalador de CarlOS $VERSION"
 
+# --env-file ARCHIVO: lo usa cinstall-gui. Las respuestas vienen en un archivo 0600
+# (sudo borra el entorno, por eso no van como variables) y se borra al leerlo.
+ENVFILE=""
+[ "${1:-}" = --env-file ] && ENVFILE=${2:-}
 [ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+if [ -n "$ENVFILE" ]; then
+    [ -r "$ENVFILE" ] || { echo "ERROR: no puedo leer $ENVFILE" >&2; exit 1; }
+    set -a; . "$ENVFILE"; set +a
+    rm -f "$ENVFILE"
+    AUTO=1
+fi
 : > "$LOG"
 
 G='\033[1;92m'; Y='\033[1;93m'; R='\033[1;91m'; N='\033[0m'
@@ -72,7 +83,7 @@ ask_yes()   { # var titulo texto  -> 0 si
 
 # ---------------------------------------------------------------- comprobaciones
 [ -d "$SRC/usr/bin" ] || die "no encuentro la imagen limpia en $SRC (¿arrancaste desde el live?)"
-for c in lsblk sfdisk wipefs partx mkfs.ext4 mkfs.fat blkid grub-install useradd usermod openssl arch-chroot carlos-idioma carlos-teclado; do
+for c in lsblk sfdisk wipefs partx mkfs.ext4 mkfs.fat blkid grub-install useradd usermod openssl carlos-chroot cpkgs carlos-idioma carlos-teclado; do
     command -v "$c" >/dev/null || die "falta el programa $c"
 done
 [ -n "$AUTO" ] || command -v dialog >/dev/null || die "falta dialog"
@@ -265,7 +276,6 @@ fi
 
 say "Copiando el sistema (~2 GB, tarda unos minutos)..."
 cp -a "$SRC/." "$T/" 2>>"$LOG" || die "fallo la copia"
-rm -rf "$T/usr/share/carlos/repo"/*.pkg.tar.zst.part 2>/dev/null
 
 say "Kernel e initrd"
 install -Dm644 "$T/usr/lib/carlos/vmlinuz"   "$T/boot/vmlinuz-carlos"
@@ -329,16 +339,14 @@ if [ -n "${EXTRAS// /}" ]; then
     PKS=""
     for e in $EXTRAS; do PKS="$PKS carlos-$e"; done
     say "Descargando e instalando:$PKS (y actualizando el sistema)"
-    if getent hosts archlinux.org >/dev/null 2>&1 || getent hosts geo.mirror.pkgbuild.com >/dev/null 2>&1; then
-        # el disco ya es un punto de montaje: arch-chroot monta y desmonta /proc /sys /dev solo
+    if getent hosts repo-default.voidlinux.org >/dev/null 2>&1; then
         # shellcheck disable=SC2086
-        arch-chroot "$T" pacman -Syu --needed --noconfirm $PKS 2>&1 | tee -a "$LOG" \
-            | grep -E --line-buffered '^(:: |error|warning: )|descargando|instalando|actualizando'
-        rc=${PIPESTATUS[0]}               # el de pacman, no el del grep
+        carlos-chroot "$T" cpkgs -Syu -y $PKS 2>&1 | tee -a "$LOG"
+        rc=${PIPESTATUS[0]}               # el de cpkgs, no el de tee
         if [ "$rc" = 0 ]; then say "Extras instalados"
-        else say "pacman fallo (codigo $rc): el sistema arranca igual; despues: sudo pacman -Syu$PKS"; fi
+        else say "cpkgs fallo (codigo $rc): el sistema arranca igual; despues: sudo cpkgs -Syu$PKS"; fi
     else
-        say "Sin internet: no descargo$PKS. El sistema arranca igual; despues: sudo pacman -Syu$PKS"
+        say "Sin internet: no descargo$PKS. El sistema arranca igual; despues: sudo cpkgs -Syu$PKS"
     fi
 fi
 
@@ -346,6 +354,7 @@ KARGS="root=UUID=$UUID console=tty0 ${CINSTALL_KARGS:-}"
 GRUBCFG="set timeout=3
 set default=0
 insmod all_video
+source \$prefix/carlos/tema.cfg
 insmod part_msdos
 insmod part_gpt
 insmod ext2
@@ -353,7 +362,7 @@ search --no-floppy --fs-uuid --set=root $UUID
 
 menuentry \"CarlOS\" {
     set gfxpayload=1024x768x32,1024x768,auto
-    linux /boot/vmlinuz-carlos $KARGS quiet
+    linux /boot/vmlinuz-carlos $KARGS
     initrd /boot/initrd-carlos.gz
 }
 menuentry \"CarlOS (modo seguro de video)\" {
@@ -373,6 +382,8 @@ menuentry \"CarlOS (rescate: root)\" {
 }"
 mkdir -p "$T/boot/grub"
 echo "$GRUBCFG" > "$T/boot/grub/grub.cfg"
+# tema de GRUB (fondo de Cain, con gorro en Navidad): el grub.cfg lo carga con "source $prefix/carlos/tema.cfg"
+rm -rf "$T/boot/grub/carlos"; cp -r /usr/share/carlos/grub "$T/boot/grub/carlos" 2>/dev/null || true
 
 if [ "$PONGRUB" = si ]; then
     if [ -n "$EFI" ]; then
@@ -399,7 +410,7 @@ if [ "$PONGRUB" = no ]; then
         echo
         echo "menuentry \"CarlOS\" {"
         echo "    search --no-floppy --fs-uuid --set=root $UUID"
-        echo "    linux /boot/vmlinuz-carlos $KARGS quiet"
+        echo "    linux /boot/vmlinuz-carlos $KARGS"
         echo "    initrd /boot/initrd-carlos.gz"
         echo "}"
     } | tee -a "$LOG"

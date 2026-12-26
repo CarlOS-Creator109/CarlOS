@@ -1,24 +1,20 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # carlos-idioma [-r RAIZ] LOCALE        (es_MX.UTF-8, en_US.UTF-8, es_ES.UTF-8...)
-# Genera el locale (locale-gen) y lo deja como idioma del sistema (/etc/locale.conf).
-# Con -r RAIZ lo hace en otro sistema (lo usa el instalador, via arch-chroot).
+# Genera el locale (glibc-locales) y lo deja como idioma del sistema (/etc/locale.conf).
+# Con -r RAIZ lo hace en otro sistema (lo usa el instalador).
 R=""
 if [ "${1:-}" = -r ]; then R=$2; [ "$R" = / ] || R=${R%/}; shift 2; fi
 LOC=${1:-}
 [ -n "$LOC" ] || { echo "uso: carlos-idioma [-r RAIZ] es_MX.UTF-8|en_US.UTF-8|..."; exit 1; }
 if [ "$(id -u)" != 0 ]; then exec sudo "$0" ${R:+-r "$R"} "$LOC"; fi
 
-CH=$(awk -v l="$LOC" '$1 == l {print $2; exit}' "$R/usr/share/i18n/SUPPORTED" 2>/dev/null)
-[ -n "$CH" ] || { echo "carlos-idioma: no conozco el idioma $LOC"; exit 1; }
-LG="$R/etc/locale.gen"
-touch "$LG"
-if grep -q "^#* *$LOC $CH" "$LG"; then
-    sed -i "s|^#* *\($LOC $CH\)|\1|" "$LG"
-else
-    echo "$LOC $CH" >> "$LG"
-fi
-if [ -z "$R" ] || [ "$R" = / ]; then locale-gen     # -r / : ya estamos dentro del sistema
-else arch-chroot "$R" locale-gen; fi || { echo "carlos-idioma: locale-gen fallo"; exit 1; }
+LG="$R/etc/default/libc-locales"
+CODE=${LOC#*.}
+grep -q "^#\{0,1\}$LOC $CODE" "$LG" 2>/dev/null || { echo "carlos-idioma: no conozco el idioma $LOC"; exit 1; }
+sed -i "s|^#\($LOC $CODE\)|\1|" "$LG"
+# los locales los genera el propio paquete glibc-locales al reconfigurarlo
+if [ -z "$R" ] || [ "$R" = / ]; then cpkgs --reconfigure glibc-locales
+else carlos-chroot "$R" cpkgs --reconfigure glibc-locales; fi || { echo "carlos-idioma: no se pudo generar"; exit 1; }
 rm -f "$R/etc/locale.conf"; echo "LANG=$LOC" > "$R/etc/locale.conf"
 echo "idioma: $LOC (a partir del siguiente inicio de sesion)"

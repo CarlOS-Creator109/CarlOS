@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# CSound: audio de CarlOS (PipeWire + arranque sin systemd)
+pkgname=carlos-csound
+pkgver=0.1
+pkgrel=1
+pkgdesc="CSound: audio de CarlOS (PipeWire, WirePlumber, ALSA/Pulse y su arranque con la sesion)"
+arch=(any)
+license=(GPL-2.0-or-later)
+options=(!debug)
+depends=(pipewire alsa-pipewire wireplumber alsa-utils pavucontrol procps-ng)
+
+package() {
+    cp -a "$startdir/files/." "$pkgdir/"
+    chmod 755 "$pkgdir/usr/bin/carlos-sonido"
+    # en Void hay que enlazar esto para que las apps ALSA suenen por PipeWire
+    install -dm755 "$pkgdir/etc/alsa/conf.d"
+    ln -s /usr/share/alsa/alsa.conf.d/50-pipewire.conf "$pkgdir/etc/alsa/conf.d/"
+    ln -s /usr/share/alsa/alsa.conf.d/99-pipewire-default.conf "$pkgdir/etc/alsa/conf.d/"
+}

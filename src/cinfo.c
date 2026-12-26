@@ -406,6 +406,31 @@ static void typewrite(int ms, const char *t)
     putchar('\n');
 }
 
+/* ---------- Cain con gorro: del 24 de noviembre al 2 de enero ---------- */
+/* CINFO_NAVIDAD=1 / 0 fuerza la temporada (para probar); CINFO_CAIN_DIR cambia /etc/cain */
+static int en_navidad(void)
+{
+    const char *f = getenv("CINFO_NAVIDAD");
+    if (f && *f) return atoi(f) != 0;
+    time_t t = time(NULL); struct tm tm;
+    localtime_r(&t, &tm);
+    return (tm.tm_mon == 10 && tm.tm_mday >= 24) || tm.tm_mon == 11 || (tm.tm_mon == 0 && tm.tm_mday <= 2);
+}
+
+/* ruta del logo de Cain ("open", "happy"...): con gorro en temporada si existe navidad-NOMBRE.ansi */
+static const char *logo_cain(const char *nombre)
+{
+    static char ruta[300];
+    const char *dir = getenv("CINFO_CAIN_DIR");
+    if (!dir || !*dir) dir = "/etc/cain";
+    if (en_navidad()) {
+        snprintf(ruta, sizeof ruta, "%s/navidad-%s.ansi", dir, nombre);
+        if (access(ruta, R_OK) == 0) return ruta;
+    }
+    snprintf(ruta, sizeof ruta, "%s/%s.ansi", dir, nombre);
+    return ruta;
+}
+
 /* ---------- cinfo --cain: la ficha oficial de Cain ---------- */
 static void cain_card(void)
 {
@@ -438,7 +463,7 @@ static void cain_card(void)
     L("      vida real, vaya al psicologo.");
     #undef L
     #undef KV
-    side_by_side("/etc/cain/happy.ansi", info, ni, 0);
+    side_by_side(logo_cain("happy"), info, ni, 0);
 }
 
 int main(int argc, char **argv)
@@ -449,7 +474,7 @@ int main(int argc, char **argv)
     }
     const char *r = getenv("CINFO_ROOT");
     if (r) ROOT = r;
-    const char *logo = "/etc/cain/open.ansi";
+    const char *logo = NULL;                 /* NULL = el de Cain (con gorro en Navidad) */
     char b[512];
     List kbd = {{0},0}, mouse = {{0},0}, other = {{0},0};
     int mode = 0;
@@ -458,7 +483,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--plain")) use_color = 0;
         else if (!strcmp(argv[i], "--logo") && i + 1 < argc) logo = argv[++i];
-        else if (!strcmp(argv[i], "--version")) { puts("cinfo 0.3 (CarlOS)"); return 0; }
+        else if (!strcmp(argv[i], "--version")) { puts("cinfo 0.4 (CarlOS)"); return 0; }
         else if (!strcmp(argv[i], "--cain")) { cain_card(); return 0; }
         else if (!strcmp(argv[i], "--help")) {
             puts("uso: cinfo [--plain] [--logo ARCHIVO|none] "
@@ -469,7 +494,7 @@ int main(int argc, char **argv)
         } else mode = i;
     }
 
-    if (!mode) { pretty(logo); return 0; }
+    if (!mode) { pretty(logo ? logo : logo_cain("open")); return 0; }
 
     const char *m = argv[mode];
     if (!strcmp(m, "--kbd") || !strcmp(m, "--mouse") || !strcmp(m, "--other")) {

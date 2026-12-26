@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=CWM (CarlOS)
+Comment=CarlOS Window Manager
+Comment[es]=Gestor de ventanas de CarlOS
+Exec=cwm-session
+TryExec=cwm
+DesktopNames=CWM

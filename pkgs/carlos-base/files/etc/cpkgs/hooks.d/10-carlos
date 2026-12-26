@@ -1,0 +1,21 @@
+#!/bin/sh
+# lo corre cpkgs despues de cada cambio: deja lo que otros paquetes pisan
+cp /usr/share/carlos/os-release /usr/lib/os-release
+# sin logind: Xorg.wrap arranca X como root aunque el escritorio sea de un usuario
+mkdir -p /etc/X11
+printf 'allowed_users = anybody\nneeds_root_rights = yes\n' > /etc/X11/Xwrapper.config
+# pip sin el candado de PEP 668 (cpkgs vuelve a poner EXTERNALLY-MANAGED cada vez que actualiza python3)
+rm -f /usr/lib/python3*/EXTERNALLY-MANAGED
+# sin logind/elogind, xfce-polkit no puede registrarse (no encuentra sesion) y sale una ventana de error.
+# polkitd sigue corriendo; solo se apaga el autoarranque del agente grafico.
+f=/etc/xdg/autostart/xfce-polkit.desktop
+if [ -f "$f" ] && ! grep -q '^Hidden=true' "$f"; then
+    printf 'Hidden=true\n' >> "$f"
+fi
+
+# LXDE: lxpolkit tambien necesita logind ("No session for pid N", dialogo modal que
+# frena el arranque del escritorio). Se oculta su autostart y se quita de la sesion.
+f=/etc/xdg/autostart/lxpolkit.desktop
+if [ -f "$f" ] && ! grep -q '^Hidden=true' "$f"; then printf 'Hidden=true\n' >> "$f"; fi
+f=/etc/xdg/lxsession/LXDE/autostart
+if [ -f "$f" ] && grep -q '^@lxpolkit' "$f"; then sed -i '/^@lxpolkit/d' "$f"; fi

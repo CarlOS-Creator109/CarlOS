@@ -1,0 +1,264 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""login1d - un "login1" de mentira para CarlOS.
+
+Sin systemd ni elogind nadie contesta en org.freedesktop.login1, que es a donde Xfce
+(xfce4-session, el panel de energia) manda "apagar", "reiniciar" y "suspender".
+Este servicio ocupa ese nombre en el bus del sistema y hace justo eso, llamando a
+/usr/lib/carlos/parar. Solo Python estandar (habla el protocolo D-Bus a mano).
+
+Variables para probar: CARLOS_DBUS=/ruta/al/socket   CARLOS_PARAR=/ruta/a/parar
+"""
+import binascii
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+BUS = os.environ.get("CARLOS_DBUS", "/run/dbus/system_bus_socket")
+PARAR = os.environ.get("CARLOS_PARAR", "/usr/lib/carlos/parar")
+NAME, PATH, IFACE = "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager"
+
+ACCIONES = {"PowerOff": "poweroff", "Reboot": "reboot", "Halt": "halt", "Suspend": "suspend"}
+PUEDE = {"CanPowerOff": "poweroff", "CanReboot": "reboot", "CanHalt": "halt", "CanSuspend": "suspend"}
+NO_SOPORTADO = ("Hibernate", "HybridSleep", "SuspendThenHibernate")
+NO_PUEDE = ("CanHibernate", "CanHybridSleep", "CanSuspendThenHibernate")
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------- marshalling
+class W:
+    def __init__(self):
+        self.b = bytearray()
+
+    def al(self, n):
+        self.b += b"\0" * ((-len(self.b)) % n)
+
+    def u32(self, v):
+        self.al(4)
+        self.b += struct.pack("<I", v)
+
+    def byte(self, v):
+        self.b.append(v)
+
+    def s(self, v):
+        e = v.encode()
+        self.u32(len(e))
+        self.b += e + b"\0"
+
+    def g(self, v):
+        e = v.encode()
+        self.b.append(len(e))
+        self.b += e + b"\0"
+
+
+def mensaje(tipo, serial, campos, cuerpo=b"", flags=0):
+    """campos: [(codigo, tipo, valor)]  tipo: s o g u"""
+    h = W()
+    for cod, t, v in campos:
+        h.al(8)
+        h.byte(cod)
+        h.g(t)
+        if t in "so":
+            h.s(v)
+        elif t == "g":
+            h.g(v)
+        elif t == "u":
+            h.u32(v)
+    arr = bytes(h.b)
+    out = bytearray(struct.pack("<BBBBII", ord("l"), tipo, flags, 1, len(cuerpo), serial))
+    out += struct.pack("<I", len(arr)) + arr
+    out += b"\0" * ((-len(out)) % 8)
+    return bytes(out) + cuerpo
+
+
+def recibe_n(sock, n):
+    datos = b""
+    while len(datos) < n:
+        c = sock.recv(n - len(datos))
+        if not c:
+            raise ConnectionError("el bus cerro la conexion")
+        datos += c
+    return datos
+
+
+def lee_mensaje(sock):
+    fijo = recibe_n(sock, 16)
+    if fijo[0:1] != b"l":
+        raise ValueError("solo little-endian")
+    _, tipo, flags, _ver, blen, serial, alen = struct.unpack("<BBBBIII", fijo)
+    resto = recibe_n(sock, alen + ((-(16 + alen)) % 8) + blen)
+    cab, cuerpo = resto[:alen], resto[alen + ((-(16 + alen)) % 8):]
+    campos, pos = {}, 0
+    while pos < alen:
+        pos += (-pos) % 8
+        if pos >= alen:
+            break
+        cod = cab[pos]
+        sl = cab[pos + 1]
+        t = cab[pos + 2:pos + 2 + sl].decode()
+        pos += 2 + sl + 1
+        if t in ("s", "o"):
+            pos += (-(pos + 16)) % 4
+            n = struct.unpack_from("<I", cab, pos)[0]
+            campos[cod] = cab[pos + 4:pos + 4 + n].decode()
+            pos += 4 + n + 1
+        elif t == "g":
+            n = cab[pos]
+            campos[cod] = cab[pos + 1:pos + 1 + n].decode()
+            pos += 1 + n + 1
+        elif t == "u":
+            pos += (-(pos + 16)) % 4
+            campos[cod] = struct.unpack_from("<I", cab, pos)[0]
+            pos += 4
+        else:
+            raise ValueError("campo desconocido " + t)
+    return {"tipo": tipo, "flags": flags, "serial": serial, "campos": campos, "cuerpo": cuerpo}
+
+
+# ---------------------------------------------------------------- servicio
+class Servicio:
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(BUS)
+        self.n = 0
+        self.sock.sendall(b"\0AUTH EXTERNAL " + binascii.hexlify(str(os.getuid()).encode()) + b"\r\n")
+        if not self.linea().startswith(b"OK"):
+            raise ConnectionError("el bus no acepto la autenticacion")
+        self.fds = False
+        self.sock.sendall(b"NEGOTIATE_UNIX_FD\r\n")
+        self.fds = self.linea().startswith(b"AGREE_UNIX_FD")
+        self.sock.sendall(b"BEGIN\r\n")
+        self.llama("org.freedesktop.DBus", "/org/freedesktop/DBus", "Hello", "org.freedesktop.DBus")
+        w = W()
+        w.s(NAME)
+        w.u32(0)
+        r = self.llama("org.freedesktop.DBus", "/org/freedesktop/DBus", "RequestName", "org.freedesktop.DBus", "su", bytes(w.b))
+        if struct.unpack_from("<I", r["cuerpo"])[0] not in (1, 4):
+            raise ConnectionError("el nombre %s ya lo tiene otro (¿elogind?)" % NAME)
+        log("listo: atendo", NAME, "(fds: %s)" % self.fds)
+
+    def linea(self):
+        b = b""
+        while not b.endswith(b"\r\n"):
+            b += recibe_n(self.sock, 1)
+        return b
+
+    def serial(self):
+        self.n += 1
+        return self.n
+
+    def llama(self, destino, ruta, miembro, iface, sig="", cuerpo=b""):
+        s = self.serial()
+        campos = [(1, "o", ruta), (2, "s", iface), (3, "s", miembro), (6, "s", destino)]
+        if sig:
+            campos.append((8, "g", sig))
+        self.sock.sendall(mensaje(1, s, campos, cuerpo))
+        while True:
+            m = lee_mensaje(self.sock)
+            if m["tipo"] in (2, 3) and m["campos"].get(5) == s:
+                if m["tipo"] == 3:
+                    raise ConnectionError("error del bus: %s" % m["campos"].get(4))
+                return m
+
+    def responde(self, m, sig="", cuerpo=b"", fd=None):
+        if m["flags"] & 1:                       # NO_REPLY_EXPECTED
+            return
+        campos = [(5, "u", m["serial"]), (6, "s", m["campos"].get(7, ""))]
+        if sig:
+            campos.append((8, "g", sig))
+        if fd is not None:
+            campos.append((9, "u", 1))
+        datos = mensaje(2, self.serial(), campos, cuerpo)
+        if fd is not None:
+            socket.send_fds(self.sock, [datos], [fd])
+        else:
+            self.sock.sendall(datos)
+
+    def error(self, m, nombre, texto):
+        if m["flags"] & 1:
+            return
+        w = W()
+        w.s(texto)
+        self.sock.sendall(mensaje(3, self.serial(), [(4, "s", nombre), (5, "u", m["serial"]),
+                                                      (6, "s", m["campos"].get(7, "")), (8, "g", "s")], bytes(w.b)))
+
+    def texto(self, m, valor):
+        w = W()
+        w.s(valor)
+        self.responde(m, "s", bytes(w.b))
+
+    def puede(self, accion):
+        if accion == "suspend":
+            try:
+                return "yes" if "mem" in open("/sys/power/state").read().split() else "na"
+            except OSError:
+                return "na"
+        return "yes"
+
+    def atiende(self, m):
+        c = m["campos"]
+        if m["tipo"] != 1:
+            return
+        miembro, iface = c.get(3, ""), c.get(2, "")
+        if iface == "org.freedesktop.DBus.Properties":
+            if miembro == "GetAll":
+                self.responde(m, "a{sv}", b"\0" * 8)
+            else:
+                self.error(m, "org.freedesktop.DBus.Error.UnknownProperty", "no hay propiedades")
+            return
+        if iface == "org.freedesktop.DBus.Peer":
+            self.responde(m)
+            return
+        if iface not in (IFACE, ""):
+            self.error(m, "org.freedesktop.DBus.Error.UnknownInterface", iface)
+            return
+        if miembro in ACCIONES:
+            accion = ACCIONES[miembro]
+            log("pidieron", miembro, "->", accion)
+            self.responde(m)
+            subprocess.Popen([PARAR, accion], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif miembro in NO_SOPORTADO:
+            self.error(m, "org.freedesktop.DBus.Error.NotSupported", miembro + " no esta disponible en CarlOS")
+        elif miembro in PUEDE:
+            self.texto(m, self.puede(PUEDE[miembro]))
+        elif miembro in NO_PUEDE:
+            self.texto(m, "na")
+        elif miembro == "Inhibit":
+            # los programas piden "no me apagues aun"; aqui no hay a quien frenar: damos un fd que no hace nada
+            if self.fds:
+                r, w = os.pipe()
+                try:
+                    self.responde(m, "h", struct.pack("<I", 0), fd=r)
+                finally:
+                    os.close(r)
+                    os.close(w)
+            else:
+                self.error(m, "org.freedesktop.DBus.Error.NotSupported", "sin paso de fd")
+        else:
+            self.error(m, "org.freedesktop.DBus.Error.UnknownMethod", "%s no existe aqui" % miembro)
+
+    def corre(self):
+        while True:
+            self.atiende(lee_mensaje(self.sock))
+
+
+def main():
+    while True:
+        try:
+            Servicio().corre()
+        except (ConnectionError, OSError) as e:
+            log("se cayo:", e)
+            if "ya lo tiene" in str(e):
+                return 1
+            time.sleep(3)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

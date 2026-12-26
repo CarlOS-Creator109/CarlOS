@@ -1,0 +1,56 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# systemctl de mentira: CarlOS no usa systemd. Apagar/reiniciar van a "parar". Si el sistema
+# arranca con runit (/var/service), start/stop/restart/status/enable/disable/is-active/
+# is-enabled/list-units se traducen a sv y a enlaces en /var/service.
+SVDIR=${CARLOS_SVDIR:-/var/service}; SVSRC=${CARLOS_SVSRC:-/etc/sv}
+OFF=${CARLOS_SVOFF:-/etc/carlos/servicios.off}
+cmd=; srv=
+for a in "$@"; do
+    case $a in -*) ;; *) if [ -z "$cmd" ]; then cmd=$a; else srv=${srv:+$srv }${a%.service}; fi ;; esac
+done
+runit() { [ -d "$SVDIR" ] && command -v sv >/dev/null; }
+sr() { sv "$1" "$SVDIR/$2"; }
+nada() { echo "systemctl: CarlOS no usa systemd; '$cmd' no hace nada aqui" >&2; }
+falta() { echo "systemctl: no hay servicio $1 en $SVSRC" >&2; }
+
+case $cmd in
+    poweroff) exec /usr/lib/carlos/parar poweroff ;;
+    reboot|kexec) exec /usr/lib/carlos/parar reboot ;;
+    halt) exec /usr/lib/carlos/parar halt ;;
+    suspend|hybrid-sleep|suspend-then-hibernate) exec /usr/lib/carlos/parar suspend ;;
+    start|stop|restart|reload|try-restart|reload-or-restart|status|is-active|enable|disable|is-enabled|list-units|list-unit-files)
+        runit || { case $cmd in is-active|is-enabled) exit 3 ;; status|list-*) nada; exit 1 ;; *) exit 0 ;; esac; } ;;
+    mask|unmask|preset|daemon-reload|daemon-reexec|reset-failed|set-default|import-environment) exit 0 ;;
+    is-failed) exit 3 ;;
+    "") echo "systemctl: CarlOS usa runit (sirve: poweroff, reboot, halt, suspend, start, stop, restart, status, enable, disable)" >&2; exit 1 ;;
+    *) nada; exit 1 ;;
+esac
+
+# --- desde aqui: runit ---
+case $cmd in
+    list-units|list-unit-files) sv status "$SVDIR"/* 2>/dev/null; exit 0 ;;
+esac
+[ -n "$srv" ] || { echo "systemctl: falta el nombre del servicio" >&2; exit 1; }
+rc=0
+for n in $srv; do
+    case $cmd in
+        start)   sr up "$n" || rc=1 ;;
+        stop)    sr down "$n" || rc=1 ;;
+        restart|try-restart|reload-or-restart) sr restart "$n" || rc=1 ;;
+        reload)  sr hup "$n" || rc=1 ;;
+        status)  sr status "$n" || rc=3 ;;
+        is-active) if sr status "$n" 2>/dev/null | grep -q '^run:'; then echo active; else echo inactive; rc=3; fi ;;
+        is-enabled) if [ -e "$SVDIR/$n" ]; then echo enabled; else echo disabled; rc=1; fi ;;
+        enable)
+            [ -d "$SVSRC/$n" ] || { falta "$n"; rc=1; continue; }
+            [ -e "$SVDIR/$n" ] || ln -s "$SVSRC/$n" "$SVDIR/$n" || rc=1
+            [ ! -f "$OFF" ] || { grep -vxF "$n" "$OFF" > "$OFF.n" 2>/dev/null; mv -f "$OFF.n" "$OFF"; } ;;
+        disable)
+            case " $* " in *" --now "*) sr down "$n" 2>/dev/null ;; esac
+            rm -f "$SVDIR/$n"
+            mkdir -p "$(dirname "$OFF")"; grep -qxF "$n" "$OFF" 2>/dev/null || echo "$n" >> "$OFF" ;;
+    esac
+done
+case " $* " in *" --now "*) [ "$cmd" = enable ] && for n in $srv; do sr up "$n"; done ;; esac
+exit $rc

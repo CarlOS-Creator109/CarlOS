@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""cwm-tema - dibuja con pygame el tema de CWM (ventanas, barra, dock, iconos) y lo guarda para el gestor.
+
+  cwm-tema                      tema normal + el de Navidad (CWM cambia solo del 24 nov al 2 ene)
+  cwm-tema --paleta noche       siempre el mismo: carlos, navidad o noche
+  cwm-tema --salida DIR         lo guarda en otra carpeta (por defecto ~/.config/cwm/tema)
+
+Despues: menu de CarlOS > Reiniciar CWM.  Para inventar tu estilo cambia PALETAS o las funciones
+de dibujo: CWM solo pega las imagenes que salgan de aqui.
+"""
+import argparse
+import math
+import os
+import shutil
+import struct
+import zlib
+
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+os.environ["SDL_VIDEODRIVER"] = "dummy"        # no abre ventana
+import pygame  # noqa: E402
+
+TH, BS, LADO, BTN, MARGIN, MENU_H, BARRA_H, DOCK_H = 26, 6, 4, 16, 6, 24, 26, 60
+S = 8                                          # todo se dibuja x8 y se reduce: bordes suaves
+BLANCO, NEGRO = (255, 255, 255), (0, 0, 0)
+
+# pares = degradado (arriba, abajo).  fondo = arriba, abajo, lineas.  nieve = cantidad en %
+PALETAS = {
+    "carlos":  dict(act=((92, 200, 130), (34, 128, 72)), act_borde=(20, 84, 46), act_texto=BLANCO,
+                    ina=((176, 190, 182), (132, 148, 139)), ina_borde=(96, 110, 102), ina_texto=(236, 241, 238),
+                    menu=(246, 250, 246), menu_texto=(28, 42, 34), barra=((252, 254, 252), (222, 233, 226)),
+                    dock_borde=(150, 172, 160), fondo=((255, 214, 64), (232, 146, 14), (255, 251, 228)), nieve=0),
+    "navidad": dict(act=((226, 74, 66), (150, 24, 28)), act_borde=(96, 12, 16), act_texto=BLANCO,
+                    ina=((110, 168, 126), (62, 116, 80)), ina_borde=(38, 78, 52), ina_texto=(228, 240, 232),
+                    menu=(253, 247, 243), menu_texto=(70, 20, 20), barra=((255, 252, 250), (238, 224, 220)),
+                    dock_borde=(190, 150, 146), fondo=((7, 14, 44), (20, 52, 112), (150, 196, 255)), nieve=100),
+    "noche":   dict(act=((58, 74, 104), (28, 36, 56)), act_borde=(92, 214, 140), act_texto=(214, 244, 226),
+                    ina=((52, 56, 64), (36, 39, 46)), ina_borde=(62, 67, 77), ina_texto=(142, 150, 160),
+                    menu=(34, 38, 48), menu_texto=(222, 230, 226), barra=((48, 54, 68), (28, 32, 42)),
+                    dock_borde=(84, 94, 112), fondo=((8, 12, 22), (14, 48, 44), (92, 214, 140)), nieve=0),
+}
+BOLITAS = dict(close=(244, 60, 50), min=(246, 196, 62), max=(84, 204, 92))
+
+
+def mezcla(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def degradado(w, h, arriba, abajo):
+    s = pygame.Surface((w, h), 0, 32)
+    for y in range(h):
+        s.fill(mezcla(arriba, abajo, y / max(1, h - 1)), (0, y, w, 1))
+    return s
+
+
+def barra(w, h, col):
+    s = degradado(w, h, *col)
+    s.fill(mezcla(col[0], BLANCO, .45), (0, 0, w, 1))       # brillo de arriba
+    s.fill(mezcla(col[1], NEGRO, .30), (0, h - 1, w, 1))    # sombra de abajo
+    return s
+
+
+def boton(col, cual, activa, gris, triste=False):
+    """Bolita con brillo sobre un pedazo de barra. La de cerrar es Cain, siempre rojo; triste = con el mouse encima."""
+    color = BOLITAS[cual] if activa or cual == "close" else gris
+    fondo = barra(BTN, TH, col).subsurface((0, (TH - BTN) // 2, BTN, BTN))
+    n = BTN * S
+    g = pygame.transform.scale(fondo, (n, n))
+    c, r = n // 2, n // 2 - S // 2
+    rojiza = cual == "close" and col[0][0] > 200 and col[0][1] < 120      # rojo sobre rojo: orilla clara
+    pygame.draw.circle(g, (255, 214, 206) if rojiza else mezcla(color, NEGRO, .45), (c, c), r)
+    for i in range(r - S, 0, -1):                           # esfera: mas clara hacia arriba a la izquierda
+        t = 1 - i / (r - S)
+        d = int(t * r * .30)
+        pygame.draw.circle(g, mezcla(color, BLANCO, t * .55), (c - d, c - d), i)
+    k, trazo, gr = int(r * .42), mezcla(color, NEGRO, .72), int(S * 1.7)
+    if cual == "close":
+        for lado in (-1, 1):
+            ox, oy = c + int(lado * (.46 if triste else .36) * r), c - int(.10 * r)
+            if triste:                                      # rayitas caidas hacia afuera: "no me cierres"
+                dx, dy = int(.17 * r), int(.19 * r)
+                a, b = (ox - lado * dx, oy - dy), (ox + lado * dx, oy + dy)
+                pygame.draw.line(g, (20, 6, 6), a, b, int(S * 1.8))
+                for p in (a, b):
+                    pygame.draw.circle(g, (20, 6, 6), p, int(S * .8))
+            else:
+                pygame.draw.circle(g, (20, 6, 6), (ox, oy), int(r * .20))
+    elif cual == "min":
+        pygame.draw.rect(g, trazo, (c - k, c - gr // 2, 2 * k, gr))
+    else:
+        pygame.draw.rect(g, trazo, (c - k, c - gr // 2, 2 * k, gr))
+        pygame.draw.rect(g, trazo, (c - gr // 2, c - k, gr, 2 * k))
+    return pygame.transform.smoothscale(g, (BTN, BTN))
+
+
+def franja(w, col, agarre=False):
+    s = degradado(w, BS, col[1], mezcla(col[1], NEGRO, .18))
+    if agarre:                                              # rayitas para agarrar
+        for x in range(4, w - 3, 4):
+            s.fill(mezcla(col[0], BLANCO, .5), (x, 1, 1, BS - 2))
+            s.fill(mezcla(col[1], NEGRO, .4), (x + 1, 1, 1, BS - 2))
+    return s
+
+
+# ---------------------------------------------------------------- iconos del dock (40x40, dibujados a 320)
+N = 40 * S
+
+
+def _placa(arriba, abajo):
+    g = pygame.Surface((N, N), pygame.SRCALPHA, 32)
+    grad = degradado(1, N, arriba, abajo)
+    pygame.draw.rect(g, BLANCO, (8, 8, N - 16, N - 16), border_radius=64)
+    g.blit(pygame.transform.scale(grad, (N, N)), (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+    pygame.draw.rect(g, mezcla(abajo, NEGRO, .35), (8, 8, N - 16, N - 16), 7, border_radius=64)
+    return g
+
+
+def ic_terminal():
+    g = _placa((70, 82, 76), (22, 28, 25))
+    v = (120, 240, 150)
+    pygame.draw.lines(g, v, False, [(76, 104), (136, 160), (76, 216)], 22)
+    pygame.draw.rect(g, v, (156, 206, 88, 22), border_radius=8)
+    return g
+
+
+def ic_archivos():
+    g = pygame.Surface((N, N), pygame.SRCALPHA, 32)
+    osc = (178, 118, 16)
+    pygame.draw.rect(g, osc, (18, 58, 134, 70), border_radius=22)
+    pygame.draw.rect(g, (226, 160, 34), (18, 84, 284, 186), border_radius=22)
+    pygame.draw.rect(g, BLANCO, (44, 74, 232, 70), border_radius=8)
+    pygame.draw.rect(g, (255, 206, 84), (18, 116, 284, 154), border_radius=22)
+    pygame.draw.rect(g, osc, (18, 116, 284, 154), 6, border_radius=22)
+    return g
+
+
+def ic_web():
+    g = pygame.Surface((N, N), pygame.SRCALPHA, 32)
+    c, r, b = N // 2, 144, (226, 242, 255)
+    pygame.draw.circle(g, (34, 92, 168), (c, c), r)
+    pygame.draw.circle(g, (70, 150, 230), (c, c), r - 8)
+    pygame.draw.circle(g, (102, 178, 246), (c - 22, c - 26), r - 48)
+    for a in (.42, .84):
+        w = int(2 * (r - 8) * a)
+        pygame.draw.ellipse(g, b, (c - w // 2, c - r + 8, w, 2 * r - 16), 8)
+    for dy in (-70, 0, 70):
+        m = int(math.sqrt((r - 8) ** 2 - dy * dy))
+        pygame.draw.rect(g, b, (c - m, c + dy - 4, 2 * m, 8))
+    pygame.draw.circle(g, (34, 92, 168), (c, c), r, 8)
+    return g
+
+
+def ic_editor():
+    g = pygame.Surface((N, N), pygame.SRCALPHA, 32)
+    pygame.draw.rect(g, (252, 252, 248), (52, 16, 200, 288), border_radius=18)
+    pygame.draw.rect(g, (130, 140, 136), (52, 16, 200, 288), 7, border_radius=18)
+    for i, w in enumerate((136, 116, 140, 92, 120)):
+        pygame.draw.rect(g, (150, 170, 190), (84, 62 + i * 40, w, 12), border_radius=6)
+    pygame.draw.polygon(g, (244, 176, 42), [(276, 96), (308, 128), (188, 248), (156, 216)])
+    pygame.draw.polygon(g, (232, 84, 72), [(276, 96), (308, 128), (290, 146), (258, 114)])
+    pygame.draw.polygon(g, (250, 224, 180), [(156, 216), (188, 248), (138, 266)])
+    pygame.draw.polygon(g, (40, 40, 40), [(147, 240), (163, 256), (138, 266)])
+    return g
+
+
+def ic_app():
+    g = _placa((250, 253, 250), (206, 218, 211))
+    pygame.draw.rect(g, (34, 128, 72), (8, 8, N - 16, 70), border_top_left_radius=64, border_top_right_radius=64)
+    for i, c in enumerate(BOLITAS.values()):
+        pygame.draw.circle(g, c, (70 + i * 44, 44), 14)
+    return g
+
+
+ICONOS = dict(terminal=ic_terminal, archivos=ic_archivos, web=ic_web, editor=ic_editor, app=ic_app)
+
+
+def lee_png(ruta):
+    """PNG de 8 bits sin entrelazar, a mano: hay pygames que vienen sin SDL_image y solo abren BMP."""
+    d = open(ruta, "rb").read()
+    if d[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("no es PNG")
+    pos, idat, pal, trns = 8, b"", b"", b""
+    while pos + 8 <= len(d):
+        n, tipo = struct.unpack(">I4s", d[pos:pos + 8])
+        c = d[pos + 8:pos + 8 + n]
+        pos += n + 12
+        if tipo == b"IHDR":
+            w, h, bits, color, _, _, entre = struct.unpack(">IIBBBBB", c)
+        elif tipo == b"PLTE":
+            pal = c
+        elif tipo == b"tRNS":
+            trns = c
+        elif tipo == b"IDAT":
+            idat += c
+    if bits != 8 or entre:
+        raise ValueError("PNG raro (%d bits, entrelazado %d)" % (bits, entre))
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color]
+    raw, ant, out, paso = zlib.decompress(idat), bytearray(w * ch), bytearray(), w * ch
+    for y in range(h):
+        f = raw[y * (paso + 1)]
+        ln = bytearray(raw[y * (paso + 1) + 1:(y + 1) * (paso + 1)])
+        for i in range(paso if f else 0):
+            a = ln[i - ch] if i >= ch else 0
+            b, c = ant[i], ant[i - ch] if i >= ch else 0
+            if f == 1:
+                p = a
+            elif f == 2:
+                p = b
+            elif f == 3:
+                p = (a + b) // 2
+            else:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                p = a if pa <= pb and pa <= pc else b if pb <= pc else c
+            ln[i] = (ln[i] + p) & 255
+        ant = ln
+        for i in range(0, paso, ch):
+            v = ln[i:i + ch]
+            if color == 3:
+                k = v[0]
+                out += pal[3 * k:3 * k + 3] + bytes([trns[k] if k < len(trns) else 255])
+            elif color in (0, 4):
+                out += bytes([v[0]] * 3 + [v[1] if ch == 2 else 255])
+            else:
+                out += v if ch == 4 else v + b"\xff"
+    return pygame.image.frombuffer(bytes(out), (w, h), "RGBA").convert_alpha()
+
+
+def carga(ruta):
+    try:
+        return pygame.image.load(ruta).convert_alpha()
+    except pygame.error:
+        return lee_png(ruta)
+
+
+def cain(ojos):
+    """Cain para el menu de salida: normal, triste o dormido."""
+    n = 76 * 4
+    g = pygame.Surface((n, n), pygame.SRCALPHA, 32)
+    c, r = n // 2, n // 2 - 14
+    for i in range(14, 0, -1):                              # orilla difusa verde, como en el dibujo
+        h = pygame.Surface((n, n), pygame.SRCALPHA, 32)
+        pygame.draw.circle(h, (30, 200, 80, 26), (c - 10, c + 8), r - 6 + i)
+        g.blit(h, (0, 0))
+    pygame.draw.circle(g, (60, 214, 70), (c - 8, c + 6), r - 6)
+    for i in range(10):
+        pygame.draw.circle(g, mezcla((130, 230, 40), (214, 255, 0), i / 9), (c + 2, c - 2), r - 10 - i * 2)
+    for lado in (-1, 1):
+        x, y = c + int(lado * .36 * r), c - int(.22 * r)
+        if ojos == "normal":
+            pygame.draw.circle(g, NEGRO, (x, y), 13)
+        elif ojos == "triste":
+            pygame.draw.line(g, NEGRO, (x - lado * 16, y - 12), (x + lado * 16, y + 12), 11)
+        else:
+            pygame.draw.arc(g, NEGRO, (x - 20, y - 18, 40, 32), math.pi, 2 * math.pi, 9)
+    return pygame.transform.smoothscale(g, (76, 76))
+
+
+def ic_energia(cual):
+    colores = dict(sesion=((110, 176, 236), (40, 104, 176)), suspender=((150, 140, 226), (84, 70, 170)), hibernar=((126, 214, 232), (36, 134, 164)),
+                   reiniciar=((250, 206, 90), (222, 146, 24)), apagar=((248, 104, 90), (190, 36, 32)))
+    g = pygame.Surface((N, N), pygame.SRCALPHA, 32)
+    a, b = colores[cual]
+    c, W = N // 2, BLANCO
+    pygame.draw.circle(g, mezcla(b, NEGRO, .3), (c, c), 152)
+    for i in range(146):
+        pygame.draw.circle(g, mezcla(b, a, i / 146), (c - i // 9, c - i // 6), 146 - i)
+    if cual == "apagar":
+        pygame.draw.circle(g, W, (c, c + 6), 82, 24)
+        pygame.draw.rect(g, mezcla(a, b, .35), (c - 34, c - 92, 68, 74))
+        pygame.draw.rect(g, W, (c - 12, c - 96, 24, 92), border_radius=12)
+    elif cual == "reiniciar":
+        pygame.draw.arc(g, W, (c - 82, c - 82, 164, 164), math.radians(60), math.radians(360), 24)
+        pygame.draw.polygon(g, W, [(c + 26, c - 112), (c + 98, c - 74), (c + 30, c - 30)])
+    elif cual == "suspender":
+        h = pygame.Surface((N, N), pygame.SRCALPHA, 32)
+        pygame.draw.circle(h, W + (255,), (c - 6, c), 88)
+        pygame.draw.circle(h, (0, 0, 0, 0), (c + 36, c - 26), 78)
+        g.blit(h, (0, 0))
+    elif cual == "hibernar":
+        for k in range(6):
+            q = math.radians(60 * k)
+            p = lambda d, o=0: (c + d * math.cos(q) - o * math.sin(q), c + d * math.sin(q) + o * math.cos(q))     # noqa: B023,E731
+            pygame.draw.line(g, W, (c, c), p(98), 16)
+            pygame.draw.line(g, W, p(54), p(80, 28), 13)
+            pygame.draw.line(g, W, p(54), p(80, -28), 13)
+    else:
+        pygame.draw.lines(g, W, False, [(c + 4, c - 78), (c - 74, c - 78), (c - 74, c + 78), (c + 4, c + 78)], 22)
+        pygame.draw.rect(g, W, (c - 26, c - 11, 86, 22))
+        pygame.draw.polygon(g, W, [(c + 48, c - 48), (c + 104, c), (c + 48, c + 48)])
+    return pygame.transform.smoothscale(g, (40, 40))
+
+
+def busca_png(nombre):
+    if "/" in nombre:
+        return os.path.expanduser(nombre)
+    for t in ("128x128", "96x96", "64x64", "48x48"):
+        p = "/usr/share/icons/hicolor/%s/apps/%s.png" % (t, nombre)
+        if os.path.isfile(p):
+            return p
+    return "/usr/share/pixmaps/%s.png" % nombre
+
+
+def iconos_extra():
+    """Iconos que pide ~/.config/cwm/dock y que no dibujamos nosotros."""
+    extra = {}
+    try:
+        lineas = open(os.path.expanduser("~/.config/cwm/dock"), encoding="utf-8").read().splitlines()
+    except OSError:
+        return extra
+    for ln in lineas:
+        p = ln.split("|")
+        if len(p) < 3 or ln.startswith("#") or p[1] in ICONOS:
+            continue
+        nom = os.path.basename(p[1])
+        nom = nom[:-4] if nom.endswith(".png") else nom
+        try:
+            extra[nom] = carga(busca_png(p[1]))
+        except (OSError, ValueError, KeyError, zlib.error, pygame.error) as e:
+            print("aviso: no pude abrir el icono '%s': %s" % (p[1], e))
+    return extra
+
+
+def cabe(s, lado):
+    k = lado / max(s.get_size())
+    return pygame.transform.smoothscale(s, (max(1, round(s.get_width() * k)), max(1, round(s.get_height() * k))))
+
+
+def guarda(d, nombre, s):
+    s = s.convert_alpha()
+    with open(os.path.join(d, nombre + ".raw"), "wb") as f:
+        f.write(b"CIMG" + struct.pack("<HH", *s.get_size()))
+        px = bytearray(pygame.image.tostring(s, "RGBA"))
+        px[0::4], px[2::4] = px[2::4], px[0::4]             # X quiere B,G,R,A
+        f.write(px)
+
+
+def dibuja(nombre, salida, extra):
+    P = PALETAS[nombre]
+    os.makedirs(salida, exist_ok=True)
+    gris = mezcla(P["ina"][0], BLANCO, .25)
+    img = {}
+    for e in ("act", "ina"):
+        img["tb_%s_m" % e] = barra(8, TH, P[e])
+        img["bs_%s_m" % e] = franja(8, P[e])
+        img["bs_%s_r" % e] = franja(28, P[e], True)
+        for b in BOLITAS:
+            img["btn_%s_%s" % (b, e)] = boton(P[e], b, e == "act", gris)
+    for e in ("act", "ina"):
+        img["btn_close_%s_triste" % e] = boton(P[e], "close", e == "act", gris, True)
+    img["menu_bg"] = degradado(8, 8, P["menu"], P["menu"])
+    img["menu_sel"] = degradado(8, MENU_H, *P["act"])
+    img["barra"] = barra(8, BARRA_H, P["barra"])
+    img["dock"] = degradado(8, DOCK_H, *P["barra"])
+    for n, fn in ICONOS.items():
+        img["icono_" + n] = pygame.transform.smoothscale(fn(), (40, 40))
+    for o in ("normal", "triste", "dormido"):
+        img["cara_" + o] = cain(o)
+    for e in ("sesion", "suspender", "hibernar", "reiniciar", "apagar"):
+        img["en_" + e] = ic_energia(e)
+    for n, s in extra.items():
+        img["icono_" + n] = cabe(s, 40)
+    aqui = os.path.dirname(os.path.realpath(__file__))
+    for d in (aqui, "/usr/share/cwm"):
+        p = os.path.join(d, "cain-navidad.png" if nombre == "navidad" else "cain.png")
+        if os.path.isfile(p):
+            try:
+                img["logo"] = cabe(carga(p), BARRA_H - 2)
+            except (OSError, ValueError, KeyError, zlib.error, pygame.error) as e:
+                print("aviso: sin logo de Cain: %s" % e)
+            break
+    for n, s in img.items():
+        guarda(salida, n, s)
+
+    h = lambda c: "%02x%02x%02x" % tuple(c)     # noqa: E731
+    conf = dict(th=TH, bs=BS, lado=LADO, bw=1, btn=BTN, margin=MARGIN, menu_h=MENU_H, pad=10, barra_h=BARRA_H, dock_h=DOCK_H,
+                fuente="DejaVu Sans",
+                act_bg=h(P["act"][1]), ina_bg=h(P["ina"][1]), act_text=h(P["act_texto"]), ina_text=h(P["ina_texto"]),
+                act_border=h(P["act_borde"]), ina_border=h(P["ina_borde"]), menu_bg=h(P["menu"]),
+                menu_sel=h(P["act"][1]), menu_text=h(P["menu_texto"]), menu_seltext=h(P["act_texto"]),
+                menu_border=h(P["act_borde"]), barra_bg=h(P["barra"][1]), barra_text=h(P["menu_texto"]),
+                dock_bg=h(P["barra"][1]), dock_borde=h(P["dock_borde"]),
+                fondo_arriba=h(P["fondo"][0]), fondo_abajo=h(P["fondo"][1]), fondo_linea=h(P["fondo"][2]), nieve=P["nieve"])
+    with open(os.path.join(salida, "tema.conf"), "w", encoding="utf-8") as f:
+        f.write("# generado por cwm-tema (paleta %s)\n" % nombre)
+        f.writelines("%s=%s\n" % kv for kv in conf.items())
+    print("tema '%s' guardado en %s" % (nombre, salida))
+
+
+def main():
+    p = argparse.ArgumentParser(description="Dibuja el tema de CWM con pygame")
+    p.add_argument("--paleta", choices=["auto"] + sorted(PALETAS), default="auto")
+    p.add_argument("--salida", default=os.path.expanduser("~/.config/cwm/tema"))
+    a = p.parse_args()
+    a.salida = a.salida.rstrip("/")
+    pygame.display.init()
+    pygame.display.set_mode((1, 1), 0, 32)
+    extra = iconos_extra()
+    nav = a.salida + "-navidad"
+    dibuja("carlos" if a.paleta == "auto" else a.paleta, a.salida, extra)
+    if a.paleta == "auto":
+        dibuja("navidad", nav, extra)
+    elif os.path.isfile(os.path.join(nav, "tema.conf")):    # si no, en Navidad ganaria el otro
+        shutil.rmtree(nav)
+
+
+if __name__ == "__main__":
+    main()

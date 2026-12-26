@@ -1,0 +1,14 @@
+# cpkgs dentro del sistema
+pkgname=cpkgs
+pkgver=0.2
+pkgrel=1
+pkgdesc="Gestor de paquetes de CarlOS (repo propio, externos firmados y Void)"
+arch=(any)
+depends=(python3 zstd openssl util-linux ca-certificates)
+backup=(etc/cpkgs/cpkgs.conf)
+
+package() {
+    install -Dm755 "$startdir/../../cpkgs/cpkgs"       "$pkgdir/usr/bin/cpkgs"
+    install -Dm644 "$startdir/../../cpkgs/cpkgs.conf"  "$pkgdir/etc/cpkgs/cpkgs.conf"
+    install -Dm644 -t "$pkgdir/usr/share/cpkgs/keys" "$startdir"/../../cpkgs/keys/*.pem
+}

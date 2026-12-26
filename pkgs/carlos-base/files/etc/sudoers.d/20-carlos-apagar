@@ -1,0 +1,2 @@
+# CarlOS: cualquiera del grupo wheel apaga o reinicia sin contrasena (como en una compu de escritorio)
+%wheel ALL=(root) NOPASSWD: /usr/lib/carlos/parar, /usr/bin/reboot, /usr/bin/poweroff, /usr/bin/halt, /usr/bin/shutdown, /usr/bin/apagar, /usr/bin/reiniciar

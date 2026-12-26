@@ -1,0 +1,21 @@
+# linux-carlos: el kernel que compila la Dell (kernel/bzImage + kernel/modules.tar.gz)
+pkgname=linux-carlos
+pkgver=0
+pkgrel=1
+pkgdesc="Kernel Linux de CarlOS (compilado en la Dell)"
+arch=(x86_64)
+license=(GPL-2.0-only)
+depends=(kmod)
+options=(!strip !debug)
+_k="$startdir/../../kernel"
+
+_kver() { tar -tzf "$_k/modules.tar.gz" | sed -n 's|^usr/lib/modules/\([^/]*\)/$|\1|p' | head -1; }
+
+pkgver() { _kver | sed 's/-.*//'; }
+
+package() {
+    local kv; kv=$(_kver)
+    tar -xzf "$_k/modules.tar.gz" -C "$pkgdir"
+    install -Dm644 "$_k/bzImage" "$pkgdir/usr/lib/modules/$kv/vmlinuz"
+    rm -f "$pkgdir/usr/lib/modules/$kv/build" "$pkgdir/usr/lib/modules/$kv/source"
+}

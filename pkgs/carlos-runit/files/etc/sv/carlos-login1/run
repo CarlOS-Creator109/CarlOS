@@ -1,0 +1,5 @@
+#!/bin/sh
+# atiende org.freedesktop.login1 (apagar/reiniciar de los botones de Xfce)
+exec >>/var/log/carlos-login1.log 2>&1
+sv check dbus >/dev/null || exit 1
+exec /usr/lib/carlos/login1d

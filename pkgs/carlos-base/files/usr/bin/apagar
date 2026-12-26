@@ -1,7 +1,4 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# si no eres root, se lo pide a sudo
-[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
-# systemd no es el PID 1 en CarlOS: -ff apaga directo con la llamada del kernel
-sync
-exec systemctl poweroff -ff
+# apaga CarlOS (si no eres root, se lo pide a sudo)
+exec /usr/lib/carlos/parar poweroff

@@ -1,0 +1,3 @@
+#!/bin/sh
+# tty2: login normal, por si el escritorio falla
+exec chpst -P /sbin/agetty --noclear tty2 linux

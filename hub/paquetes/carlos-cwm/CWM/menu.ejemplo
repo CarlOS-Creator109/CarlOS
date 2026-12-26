@@ -1,0 +1,9 @@
+# Copialo a ~/.config/cwm/menu       Nombre|comando      (una linea con "-" pone un separador)
+Terminal|lxterminal
+Archivos|pcmanfm
+-
+Información del sistema|lxterminal -e sh -c 'cinfo; read x'
+# En CarlOS:
+# Instalar CarlOS|sudo cinstall-gui
+# Reiniciar|reiniciar
+# Apagar|apagar

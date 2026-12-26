@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# halt: detiene y apaga (acepta y ignora -f -w -d -n --force; con -p o --poweroff, igual)
+exec /usr/lib/carlos/parar halt

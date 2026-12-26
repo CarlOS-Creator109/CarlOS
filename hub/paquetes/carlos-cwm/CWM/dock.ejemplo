@@ -1,0 +1,7 @@
+# Copialo a ~/.config/cwm/dock       Nombre|icono|comando
+# icono: terminal, archivos, web, editor o app (los dibuja cwm-tema), o el nombre o la ruta de un PNG.
+# Si usas un PNG corre cwm-tema otra vez, y luego menu > Reiniciar CWM.
+Terminal|terminal|lxterminal
+Archivos|archivos|pcmanfm
+Internet|web|firefox
+Editor|editor|mousepad

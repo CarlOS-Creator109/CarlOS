@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# poweroff: apaga (acepta y ignora -f -w -d -n --force)
+exec /usr/lib/carlos/parar poweroff

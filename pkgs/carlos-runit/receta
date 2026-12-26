@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# runit como PID 1 de CarlOS: etapa 1 (arranque), 2 (servicios) y 3 (apagado)
+pkgname=carlos-runit
+pkgver=0.1
+pkgrel=1
+pkgdesc="CarlOS con runit: etapas de arranque/apagado y servicios (dbus, polkit, red, Cain, login1, ttys)"
+arch=(any)
+license=(GPL-2.0-or-later)
+options=(!debug)
+depends=(runit bash dbus eudev procps-ng "carlos-base>=0.9")
+
+package() {
+    cp -a "$startdir/files/." "$pkgdir/"
+    chmod 755 "$pkgdir"/etc/runit/{1,2,3,ctrlaltdel} "$pkgdir"/etc/sv/*/run "$pkgdir/usr/bin/vlogger"
+    mkdir -p "$pkgdir/var/service"
+    # runsv guarda su estado en /run (el rootfs puede ser de solo lectura)
+    for s in "$pkgdir"/etc/sv/*/; do
+        n=$(basename "$s"); ln -sfn "/run/runit/supervise.$n" "$s/supervise"
+    done
+}

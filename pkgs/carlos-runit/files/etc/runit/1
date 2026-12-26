@@ -1,0 +1,116 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# CarlOS, runit etapa 1: se ejecuta una vez al arrancar (lo que antes hacia cinit2 al principio).
+# Deja listo: montajes, udev, drivers (Cain), idioma, usuario del live. Los servicios (etapa 2)
+# arrancan despues. CARLOS_RUNIT_TEST=1 solo es para probar el script sin tocar el hardware.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+umask 022
+T=${CARLOS_RUNIT_TEST:-}
+SVDIR=${CARLOS_SVDIR:-/var/service}; SVSRC=${CARLOS_SVSRC:-/etc/sv}
+G='\033[1;92m'; N='\033[0m'
+step() { printf "${G}[runit]${N} %s\n" "$*"; }
+
+if [ -z "$T" ]; then
+    mountpoint -q /proc || mount -t proc  proc  /proc
+    mountpoint -q /sys  || mount -t sysfs sysfs /sys
+    mountpoint -q /dev  || mount -t devtmpfs devtmpfs /dev
+    exec </dev/console >/dev/console 2>&1
+    mkdir -p /dev/pts /dev/shm
+    mount -t devpts devpts /dev/pts -o gid=5,mode=620,ptmxmode=666
+    mount -t tmpfs  tmpfs  /dev/shm -o mode=1777,nosuid,nodev
+    mountpoint -q /run || mount -t tmpfs tmpfs /run -o mode=755,nosuid,nodev
+    mount -t tmpfs  tmpfs  /tmp     -o mode=1777,nosuid,nodev
+    mountpoint -q /sys/fs/cgroup || mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null
+    ln -sf /proc/self/fd /dev/fd 2>/dev/null
+    hostname -F /etc/hostname 2>/dev/null || hostname carlos
+    echo 0 > /proc/sys/kernel/ctrl-alt-del 2>/dev/null   # Ctrl+Alt+Supr avisa a runit (/etc/runit/ctrlaltdel)
+fi
+mkdir -p /run/dbus /run/lock /run/user/0 /run/runit /run/carlos /run/NetworkManager /var/lib/NetworkManager /var/log
+chmod 700 /run/user/0
+
+if [ -z "$T" ]; then
+    step "cargando drivers (udev)..."
+    /usr/bin/udevd --daemon
+    udevadm trigger --type=subsystems --action=add
+    udevadm trigger --type=devices --action=add
+    udevadm settle --timeout=30
+
+    # idioma/teclado desde GRUB (carlos.lang=en_US.UTF-8  carlos.kbd=us) y teclado de la consola
+    for x in $(cat /proc/cmdline); do
+        case "$x" in
+            carlos.kbd=*)  /usr/bin/carlos-teclado "${x#carlos.kbd=}" >/dev/null 2>&1 ;;
+            carlos.lang=*) step "idioma ${x#carlos.lang=}..."
+                           /usr/bin/carlos-idioma "${x#carlos.lang=}" >/dev/null 2>&1 ;;
+        esac
+    done
+    if [ -f /etc/vconsole.conf ]; then
+        KEYMAP=$(sed -n 's/^KEYMAP=//p' /etc/vconsole.conf)
+        [ -n "$KEYMAP" ] && loadkeys -q "$KEYMAP" 2>/dev/null
+    fi
+    mount -a 2>/dev/null          # /etc/fstab (instalado: /boot/efi, swap...). En el live esta vacio
+    swapon -a 2>/dev/null
+    [ -s /etc/machine-id ] || dbus-uuidgen --ensure=/etc/machine-id
+    echo '0 2147483647' > /proc/sys/net/ipv4/ping_group_range 2>/dev/null   # ping sin ser root
+    ip link set lo up
+    command -v rfkill >/dev/null && rfkill unblock wifi 2>/dev/null
+fi
+
+# ---------------------------------------------------------------- usuario
+#  live (sin root= en la linea del kernel): usuario 'carlos' sin contrasena y sudo sin contrasena.
+#  instalado: entra el usuario de /etc/carlos/autologin; si no hay, pide login.
+#  carlos.root: entrar como root (rescate).
+CMDLINE=${CARLOS_CMDLINE:-/proc/cmdline}
+LIVE=1; grep -qE '(^| )root=' "$CMDLINE" && LIVE=""
+AUTOUSER=""
+if grep -qwF carlos.root "$CMDLINE"; then
+    AUTOUSER=root
+elif [ -n "$LIVE" ]; then
+    if [ -z "$T" ]; then
+        if ! id carlos >/dev/null 2>&1; then
+            step "creando el usuario del live (carlos)..."
+            GR=""
+            for g in wheel audio video input storage optical network render; do
+                getent group "$g" >/dev/null && GR="$GR${GR:+,}$g"
+            done
+            useradd -m -G "$GR" -s /bin/bash -c "CarlOS live" carlos
+            passwd -d carlos >/dev/null
+            if [ -f /usr/share/applications/carlos-instalador.desktop ]; then
+                install -Dm755 -o carlos -g carlos /usr/share/applications/carlos-instalador.desktop \
+                    /home/carlos/Desktop/carlos-instalador.desktop
+            fi
+        fi
+        mkdir -p /etc/sudoers.d
+        echo 'carlos ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/10-carlos-live
+        chmod 440 /etc/sudoers.d/10-carlos-live
+    fi
+    AUTOUSER=carlos
+else
+    [ -s /etc/carlos/autologin ] && AUTOUSER=$(cat /etc/carlos/autologin)
+fi
+[ -z "$T" ] && [ -n "$AUTOUSER" ] && ! id "$AUTOUSER" >/dev/null 2>&1 && AUTOUSER=""
+echo "$AUTOUSER" > /run/carlos/autouser          # lo lee el servicio carlos-tty1
+
+if [ -z "$T" ]; then
+    # /run/user/UID para root y cada usuario normal (XDG_RUNTIME_DIR)
+    getent passwd | awk -F: '$3==0 || ($3>=1000 && $3<60000) {print $1}' | while read -r u; do
+        d=/run/user/$(id -u "$u"); mkdir -p "$d" && chown "$u:" "$d" && chmod 700 "$d"
+    done
+fi
+
+# ---------------------------------------------------------------- servicios por defecto
+# Se enlazan en /var/service los que existen, menos los que el usuario apago con
+# "systemctl disable X" (quedan en /etc/carlos/servicios.off). Los demas los maneja el.
+step "servicios..."
+mkdir -p "$SVDIR"
+for s in dbus polkitd carlos-login1 cain NetworkManager carlos-tty1 carlos-tty2; do
+    [ -d "$SVSRC/$s" ] || continue
+    grep -qxF "$s" "${CARLOS_SVOFF:-/etc/carlos/servicios.off}" 2>/dev/null && continue
+    [ "$s" = carlos-login1 ] && ! command -v python3 >/dev/null && continue
+    [ "$s" = cain ] && ! command -v cain >/dev/null && continue
+    [ -e "$SVDIR/$s" ] || [ -L "$SVDIR/$s" ] || ln -s "$SVSRC/$s" "$SVDIR/$s"
+done
+[ -n "$AUTOUSER" ] && step "tty1: $AUTOUSER" || step "tty1: login normal"
+if grep -qwF carlos.text "$CMDLINE"; then
+    step "modo texto (carlos.text): el escritorio no arranca solo, usa 'startx'"
+fi
+exit 0

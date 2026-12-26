@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# cinit2 - etapa 2 de CarlOS: PID 1 dentro del sistema completo (base Arch).
+# cinit2 - etapa 2 de CarlOS: PID 1 dentro del sistema completo (paquetes de Void, con cpkgs).
 # No usa systemd como init: levanta udev, dbus y la red a mano, y entra a
 # Xfce (o LXDE) con autologin de root en tty1. tty2 queda con login normal.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
@@ -26,10 +26,16 @@ G='\033[1;92m'; Y='\033[1;93m'; N='\033[0m'
 step() { printf "${G}[cinit2]${N} %s\n" "$*"; }
 
 step "cargando drivers (udev)..."
-/usr/lib/systemd/systemd-udevd --daemon
+/usr/bin/udevd --daemon
 udevadm trigger --type=subsystems --action=add
 udevadm trigger --type=devices --action=add
 udevadm settle --timeout=30
+
+# Cain: revisa que el hardware detectado tenga driver y carga en segundo plano lo que udev no cargo
+if command -v cain >/dev/null; then
+    step "Cain (demonio de drivers)..."
+    cain
+fi
 
 # idioma/teclado desde GRUB (carlos.lang=en_US.UTF-8  carlos.kbd=us) y teclado de la consola
 for x in $(cat /proc/cmdline); do
@@ -52,6 +58,23 @@ step "dbus..."
 [ -s /etc/machine-id ] || dbus-uuidgen --ensure=/etc/machine-id
 dbus-daemon --system --fork
 
+# Sin systemd ni elogind nadie contesta "apagar/reiniciar" por D-Bus (org.freedesktop.login1), que es
+# lo que llaman los botones de Xfce. login1d lo atiende y llama a parar (ver /usr/lib/carlos/parar).
+if command -v python3 >/dev/null && [ -x /usr/lib/carlos/login1d ]; then
+    /usr/lib/carlos/login1d >/var/log/carlos-login1.log 2>&1 &
+fi
+
+# allmodconfig deja los drivers de red como modulo; si udev no cargo ninguno, probamos los comunes
+# (e1000 es la tarjeta por defecto de QEMU). Si esta Cain ya hace esto, y mejor.
+if ! command -v cain >/dev/null && [ -z "$(ls /sys/class/net 2>/dev/null | grep -vx lo)" ]; then
+    step "tarjeta de red: probando drivers..."
+    for m in e1000 e1000e virtio_net r8169 8139too 8139cp atl1c atl1e tg3 forcedeth sky2 igb; do
+        modprobe -q "$m" 2>/dev/null
+    done
+    sleep 1
+fi
+# ping sin ser root (los permisos especiales de iputils no siempre sobreviven al instalador)
+echo '0 2147483647' > /proc/sys/net/ipv4/ping_group_range 2>/dev/null
 ip link set lo up
 command -v rfkill >/dev/null && rfkill unblock wifi 2>/dev/null   # bloqueo por software
 if [ -x /usr/bin/NetworkManager ]; then
@@ -60,10 +83,11 @@ if [ -x /usr/bin/NetworkManager ]; then
     step "red (NetworkManager)..."
     mkdir -p /run/NetworkManager /var/lib/NetworkManager
     NetworkManager >/dev/null 2>&1
-elif command -v dhcpcd >/dev/null; then
+elif command -v dhcpcd >/dev/null && ! command -v cain >/dev/null; then
     step "red (dhcpcd)..."
     dhcpcd -b -q >/dev/null 2>&1
 fi
+# Sin NetworkManager (o si no ha configurado la tarjeta), Cain levanta la red solo: DHCP + DNS.
 
 # tty2: login normal, por si el escritorio falla
 ( while true; do /usr/bin/setsid -w /sbin/agetty --noclear tty2 linux; sleep 1; done ) &
@@ -110,7 +134,7 @@ getent passwd | awk -F: '$3==0 || ($3>=1000 && $3<60000) {print $1}' | while rea
 done
 step "tty1: ${AUTOUSER:-login normal}"
 
-# tty1: autologin; /etc/profile.d/carlos-escritorio.sh lanza el escritorio
+# tty1: autologin; /etc/profile.d/zz-carlos-escritorio.sh lanza el escritorio
 while true; do
     if [ -n "$AUTOUSER" ]; then
         /usr/bin/setsid -w /sbin/agetty --autologin "$AUTOUSER" --noclear tty1 linux

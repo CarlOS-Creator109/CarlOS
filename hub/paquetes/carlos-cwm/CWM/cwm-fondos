@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""cwm-fondos - elige el fondo de CWM: los animados o cualquier imagen (png, jpg, webp, svg...).
+
+  cwm-fondos                 la ventana (tambien puedes soltarle una imagen encima)
+  cwm-fondos foto.jpg        pone esa imagen sin abrir nada
+  cwm-fondos auto            regresa al animado normal (en Navidad, el de la nieve)
+
+Las imagenes las abre cwm-fondo con gdk-pixbuf, asi que sirve lo mismo que en cualquier programa GTK.
+"""
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+AQUI = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [AQUI, "/usr/share/cwm", AQUI + "/../share/cwm"]
+sys.dont_write_bytecode = True
+from cwmui import BLANCO, FONDO, GRIS, LINEA, TEXTO, VERDE, Ventana  # noqa: E402
+
+CONF = os.environ.get("CWM_CONFIG") or os.path.expanduser("~/.config/cwm")
+MINIS = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "cwm/minis")
+EXT = (".png", ".jpg", ".jpeg", ".jpe", ".webp", ".bmp", ".gif", ".svg", ".tif", ".tiff", ".avif", ".jxl", ".heic")
+MW, MH = 176, 99
+AJUSTES = [("Llenar la pantalla", "llenar"), ("Que quepa completa", "ajustar"), ("Estirar", "estirar"), ("Centrada", "centro"), ("Mosaico", "mosaico")]
+NIEVES = [("Solo en Navidad", "auto"), ("Siempre", "si"), ("Nunca", "no")]
+ANIMADOS = [("Automático", "auto"), ("Amarillo", "olas:carlos"), ("Navidad", "olas:navidad"), ("Noche", "olas:noche")]
+
+
+def lee():
+    d = dict(fondo="auto", ajuste="llenar", nieve="auto")
+    try:
+        for ln in open(os.path.join(CONF, "fondo"), encoding="utf-8"):
+            k, _, v = ln.rstrip("\n").partition("=")
+            if k in d and v:
+                d[k] = v
+    except OSError:
+        pass
+    return d
+
+
+def pon(d):
+    os.makedirs(CONF, exist_ok=True)
+    with open(os.path.join(CONF, "fondo"), "w", encoding="utf-8") as f:
+        f.write("# lo escribe cwm-fondos\n" + "".join("%s=%s\n" % kv for kv in d.items()))
+    for c in (["cwm-fondo", "--olvida"], ["cwm", "--recargar"]):       # lo elegido aqui manda sobre feh y compania
+        if shutil.which(c[0]):
+            subprocess.run(c, stderr=subprocess.DEVNULL)
+
+
+def navidad():
+    e = os.environ.get("CWM_NAVIDAD")
+    t = time.localtime()
+    return e == "1" if e else (t.tm_mon == 11 and t.tm_mday >= 24) or t.tm_mon == 12 or (t.tm_mon == 1 and t.tm_mday <= 2)
+
+
+def lugares():
+    casa, d = os.path.expanduser("~"), {}
+    try:
+        txt = open(os.path.join(casa, ".config/user-dirs.dirs"), encoding="utf-8").read()
+        d = {k: v.replace("$HOME", casa) for k, v in re.findall(r'^XDG_(\w+)_DIR="(.*)"', txt, re.M)}
+    except OSError:
+        pass
+
+    def uno(*rutas):
+        return next((r for r in rutas if r and os.path.isdir(r) and r.rstrip("/") != casa), None)
+    lista = [("Animados", None), ("Imágenes", uno(d.get("PICTURES"), casa + "/Imágenes", casa + "/Pictures")),
+             ("Descargas", uno(d.get("DOWNLOAD"), casa + "/Descargas", casa + "/Downloads")), ("Carpeta personal", casa),
+             ("Del sistema", uno("/usr/share/backgrounds", "/usr/share/wallpapers", "/usr/share/lxde/wallpapers")), ("Todo el disco", "/")]
+    return [x for x in lista if x[1] or x[0] == "Animados"]
+
+
+class Minis:
+    """Miniaturas en segundo plano; primero la ultima que se pidio, que es la que se esta viendo."""
+    def __init__(s):
+        s.listas, s.pend, s.vistas, s.cond = {}, [], set(), threading.Condition()
+        os.makedirs(MINIS, exist_ok=True)
+        for _ in range(2):
+            threading.Thread(target=s.trabaja, daemon=True).start()
+
+    def pide(s, f):
+        """bytes RGBA, None si todavia no esta, False si no se pudo abrir"""
+        if f in s.listas:
+            return s.listas[f]
+        with s.cond:
+            if f in s.vistas:
+                if f in s.pend:
+                    s.pend.remove(f)
+                    s.pend.append(f)
+            else:
+                s.vistas.add(f)
+                s.pend.append(f)
+                s.cond.notify()
+        return None
+
+    def trabaja(s):
+        while True:
+            with s.cond:
+                while not s.pend:
+                    s.cond.wait()
+                f = s.pend.pop()
+            s.listas[f] = s.hace(f)
+
+    def hace(s, f):
+        try:
+            marca = "2"
+            if f.startswith("imagen:"):
+                st = os.stat(f[7:])
+                marca = "%d %d" % (st.st_mtime_ns, st.st_size)
+            r = os.path.join(MINIS, hashlib.sha1(("%s\0%s" % (f, marca)).encode("utf-8", "surrogateescape")).hexdigest() + ".raw")
+            if not os.path.isfile(r):
+                tmp = "%s.%d.%d" % (r, os.getpid(), threading.get_ident())
+                if subprocess.run(["cwm-fondo", "--mini", f, tmp, str(MW), str(MH)], stderr=subprocess.DEVNULL, timeout=60).returncode:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                    return False
+                os.replace(tmp, r)
+            px = bytearray(open(r, "rb").read()[8:])
+            px[0::4], px[2::4] = px[2::4], px[0::4]
+            return bytes(px) if len(px) == MW * MH * 4 else False
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+
+W, H = 960, 620
+LX, GX, GY, GH = 20, 200, 86, 400           # columna de lugares; cuadricula
+PASO_X, PASO_Y, COLS = 186, 134, 4
+
+
+class App(Ventana):
+    def __init__(s):
+        super().__init__("Fondo de pantalla", "cwm-fondos", (W, H))
+        s.puesto = lee()
+        s.d = dict(s.puesto)
+        s.minis, s.sups, s.msg, s.ult, s.arr = Minis(), {}, "", (0, None), False
+        s.lug = lugares()
+        f = s.d["fondo"]
+        s.abre_dir(os.path.dirname(f[7:]) if f.startswith("imagen:") and os.path.isfile(f[7:]) else None)
+
+    def abre_dir(s, ruta):
+        s.dir, s.sc, s.cosas = ruta, 0, []
+        if ruta is None:
+            s.cosas = [("fondo", n, v) for n, v in ANIMADOS]
+            return
+        dirs, imgs = [], []
+        try:
+            for e in os.scandir(ruta):
+                if e.name.startswith("."):
+                    continue
+                if e.is_dir():
+                    dirs.append(("dir", e.name, e.path))
+                elif e.name.lower().endswith(EXT):
+                    imgs.append(("fondo", e.name, "imagen:" + e.path))
+        except OSError as e:
+            s.msg = "No se pudo abrir: %s" % e.strerror
+        orden = lambda x: x[1].lower()      # noqa: E731
+        s.cosas = sorted(imgs, key=orden) + sorted(dirs, key=orden)
+
+    def elige(s, v):
+        s.d["fondo"] = v
+        s.msg = ""
+
+    def aplica(s):
+        pon(s.d)
+        s.puesto, s.msg = dict(s.d), "Listo"
+
+    def usa(s, tipo, v):
+        t, antes = time.monotonic(), s.ult
+        s.ult = (t, v)
+        if tipo == "dir":
+            s.abre_dir(v)
+        else:
+            s.elige(v)
+            if antes[1] == v and t - antes[0] < .4:
+                s.aplica()
+
+    def tope(s):
+        filas = (len(s.cosas) + COLS - 1) // COLS
+        return max(0, filas * PASO_Y - GH + 6)
+
+    def celda(s, tipo, nombre, v, x, y):
+        pg, scr = s.pg, s.scr
+        r = pg.Rect(x, y, MW, MH)
+        enc = r.inflate(0, 26).collidepoint(s.mouse) and GY <= s.mouse[1] < GY + GH and not s.lista
+        if tipo == "dir":
+            pg.draw.rect(scr, (228, 240, 232) if enc else (234, 239, 235), r, border_radius=6)
+            cx, cy = r.center
+            pg.draw.rect(scr, (178, 118, 16), (cx - 32, cy - 26, 28, 14), border_radius=4)
+            pg.draw.rect(scr, (255, 206, 84), (cx - 32, cy - 18, 64, 42), border_radius=5)
+            pg.draw.rect(scr, (178, 118, 16), (cx - 32, cy - 18, 64, 42), 2, border_radius=5)
+        else:
+            f = ("olas:navidad" if navidad() else "olas:carlos") if v == "auto" else v
+            px = s.minis.pide(f)
+            if px:
+                if f not in s.sups:
+                    s.sups[f] = pg.image.frombuffer(px, (MW, MH), "RGBA").convert()
+                scr.blit(s.sups[f], r)
+            else:
+                pg.draw.rect(scr, (214, 222, 217), r)
+                s.L.pinta(scr, 0, r.centerx, r.centery - 8, "cargando..." if px is None else "no se puede abrir", GRIS, 1)
+            if v == s.d["fondo"]:
+                pg.draw.rect(scr, VERDE, r.inflate(8, 8), 4, border_radius=6)
+            elif enc:
+                pg.draw.rect(scr, (140, 200, 162), r.inflate(6, 6), 3, border_radius=6)
+        s.L.pinta(scr, 1 if v == s.d["fondo"] else 0, r.centerx, r.bottom + 6, nombre, TEXTO, 1, MW)
+        z = r.inflate(0, 26).clip(pg.Rect(GX, GY, W - GX, GH))
+        if z.h > 0:
+            s.zonas.append((z, lambda: s.usa(tipo, v)))
+
+    def cuadro(s):
+        pg, scr, L = s.pg, s.scr, s.L
+        s.zonas = []
+        scr.fill(FONDO)
+        L.pinta(scr, 2, 20, 14, "Fondo de pantalla", TEXTO)
+        ruta = "Se mueven solos, y descansan cuando una ventana los tapa." if s.dir is None else s.dir
+        casa = os.path.expanduser("~")
+        if s.dir and (s.dir == casa or s.dir.startswith(casa + "/")):
+            ruta = "~" + s.dir[len(casa):]
+        L.pinta(scr, 0, GX, 56, ruta, GRIS, 0, W - GX - 150)
+        if s.dir and s.dir != "/":
+            s.boton((W - 110, 48, 90, 28), "Subir", lambda: s.abre_dir(os.path.dirname(s.dir.rstrip("/")) or "/"))
+        for i, (n, r) in enumerate(s.lug):
+            z = pg.Rect(LX, GY + i * 34, 160, 30)
+            on = r == s.dir
+            if on or z.collidepoint(s.mouse):
+                pg.draw.rect(scr, VERDE if on else (228, 240, 232), z, border_radius=6)
+            L.pinta(scr, 1 if on else 0, z.x + 12, z.y + 7, n, BLANCO if on else TEXTO)
+            s.zonas.append((z, lambda r=r: s.abre_dir(r)))
+        s.sc = max(0, min(s.sc, s.tope()))
+        scr.set_clip((GX - 6, GY - 6, W - GX, GH + 6))
+        for i, (tipo, nombre, v) in enumerate(s.cosas):
+            y = GY + i // COLS * PASO_Y - s.sc
+            if y > GY + GH or y + PASO_Y < GY:
+                continue
+            s.celda(tipo, nombre, v, GX + i % COLS * PASO_X, y)
+        if not s.cosas:
+            L.pinta(scr, 0, GX + 370, GY + 150, "Aquí no hay imágenes", GRIS, 1)
+        scr.set_clip(None)
+        if s.tope():
+            hb = max(30, GH * GH // (GH + s.tope()))
+            pg.draw.rect(scr, (226, 233, 228), (W - 14, GY, 8, GH), border_radius=4)
+            pg.draw.rect(scr, VERDE if s.arr else GRIS, (W - 14, GY + (GH - hb) * s.sc // s.tope(), 8, hb), border_radius=4)
+        pg.draw.line(scr, LINEA, (20, 502), (W - 20, 502))
+        img = s.d["fondo"].startswith("imagen:")
+        s.opcion(20, 516, 330, "Acomodo", s.d["ajuste"], AJUSTES, lambda v: s.d.__setitem__("ajuste", v), img)
+        s.opcion(390, 516, 330, "Nieve encima", s.d["nieve"], NIEVES if not img else [("No, solo la imagen", "auto"), NIEVES[1]], lambda v: s.d.__setitem__("nieve", v))
+        L.pinta(scr, 0, 20, H - 40, s.msg or "Doble clic lo pone de una vez. También puedes soltar aquí una imagen.", VERDE if s.msg == "Listo" else GRIS, 0, W - 330)
+        s.boton((W - 280, H - 48, 120, 32), "Cerrar", lambda: pg.event.post(pg.event.Event(pg.QUIT)))
+        s.boton((W - 150, H - 48, 130, 32), "Aplicar", s.aplica, True)
+        s.dibuja_lista()
+
+    def corre(s):
+        pg, reloj = s.pg, s.pg.time.Clock()
+        while True:
+            for e in pg.event.get():
+                if e.type == pg.QUIT:
+                    return 0
+                if e.type == pg.DROPFILE and e.file.lower().endswith(EXT):
+                    s.abre_dir(os.path.dirname(e.file))
+                    s.elige("imagen:" + e.file)
+                elif e.type == pg.MOUSEMOTION:
+                    s.mouse = e.pos
+                elif e.type == pg.MOUSEBUTTONDOWN and e.button == 1:
+                    s.mouse = e.pos
+                    if not s.lista and s.tope() and e.pos[0] >= W - 18 and GY <= e.pos[1] < GY + GH:
+                        s.arr = True
+                    elif not s.clic_lista(e.pos):
+                        s.clic_zonas(e.pos)
+                elif e.type == pg.MOUSEBUTTONUP and e.button == 1:
+                    s.arr = False
+                elif e.type == pg.MOUSEWHEEL:
+                    if s.lista:
+                        s.rueda(e.y)
+                    else:
+                        s.sc -= e.y * 60
+                elif e.type == pg.KEYDOWN and e.key == pg.K_ESCAPE:
+                    if not s.lista:
+                        return 0
+                    s.lista = None
+            if s.arr:
+                s.sc = s.tope() * (s.mouse[1] - GY - 20) // (GH - 40)
+            s.cuadro()
+            pg.display.flip()
+            reloj.tick(30)
+
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    if a:
+        if a[0] in [v for _, v in ANIMADOS]:
+            pon(dict(lee(), fondo=a[0]))
+            return 0
+        if not os.path.isfile(a[0]):
+            sys.exit("cwm-fondos: no existe " + a[0])
+        f = "imagen:" + os.path.abspath(a[0])
+        if subprocess.run(["cwm-fondo", "--mini", f, "/dev/null", "16", "9"]).returncode:
+            return 1
+        pon(dict(lee(), fondo=f))
+        return 0
+    return App().corre()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

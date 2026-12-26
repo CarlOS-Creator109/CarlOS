@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # build.sh - arma CarlOS en la VAIO (la Dell solo compila el kernel)
 #
-#   ./build.sh deps        instala lo necesario (pacman)
-#   ./build.sh sysroot     arma build/sysroot con Xfce (pacstrap, pide sudo)
-#                          DESKTOP=lxde ./build.sh sysroot   -> LXDE en vez de Xfce
-#   ./build.sh add P...    instala paquetes de Arch en el sysroot ya hecho (ej: add mpv netsurf)
+#   ./build.sh deps        instala lo necesario en la Vaio (pacman)
+#   ./build.sh sysroot     arma build/sysroot con Xfce (cpkgs, pide sudo)
+#                          DESKTOP=xfce ./build.sh sysroot   -> Xfce en vez de LXDE (el normal es LXDE)
+#   ./build.sh add P...    instala paquetes en el sysroot ya hecho (ej: add mpv netsurf)
 #   ./build.sh pkgs        compila los paquetes de CarlOS -> build/repo (repo [carlos])
 #   ./build.sh sfs         instala los paquetes [carlos] en el sysroot y crea build/carlos.sfs
 #                          CARLOS_LANG=en_US.UTF-8 CARLOS_KBD=us ./build.sh sfs  -> otro idioma/teclado
@@ -27,6 +27,15 @@ B=build
 STAGE=$B/rootfs
 S=$B/sysroot
 SUDO=${SUDO-sudo}; [ "$(id -u)" = 0 ] && SUDO=""
+CPKGS="python3 -I $PWD/cpkgs/cpkgs"
+# paquetes de la base (nombres de Void)
+BASE_PKGS="base-files runit bash coreutils util-linux eudev dbus dhcpcd iproute2 nano less which file
+    grep sed gawk tar gzip findutils procps-ng shadow sudo kmod kbd glibc-locales ncurses
+    linux-firmware linux-firmware-network linux-firmware-intel linux-firmware-nvidia sof-firmware
+    mesa-dri xorg-server xinit xauth xf86-video-vesa xf86-video-fbdev xf86-input-libinput
+    setxkbmap xkeyboard-config dejavu-fonts-ttf xterm xrandr
+    grub grub-x86_64-efi efibootmgr dosfstools e2fsprogs dialog
+    python3 python3-pip zstd openssl ca-certificates iputils wget curl mpv netsurf"
 QMEM=${QMEM:-4096}
 QCPUS=${QCPUS:-2}                       # nucleos de la VM (el Turion II tiene 2)
 QDISK=${QDISK:-build/disco.img}         # disco virtual para probar cinstall
@@ -34,7 +43,7 @@ QDISK_GB=${QDISK_GB:-24}
 QAUDIO=${QAUDIO:-pipewire}              # pipewire | pa | alsa | none
 CARLOS_LANG=${CARLOS_LANG:-es_MX.UTF-8} # idioma del live
 CARLOS_KBD=${CARLOS_KBD:-es}           # teclado del live
-# van en el repo [carlos] pero NO en la imagen: se bajan al instalar (cinstall) o con pacman
+# van en el repo [carlos] pero NO en la imagen: se bajan al instalar (cinstall) o con cpkgs
 REPO_ONLY=${REPO_ONLY:-carlos-cmedia}
 
 die() { echo "build.sh: $*" >&2; exit 1; }
@@ -66,8 +75,8 @@ modules_root() {         # deja MR: carpeta tal que $MR/lib/modules/$V existe
 
 # ------------------------------------------------------------ pasos
 cmd_deps() {
-    $SUDO pacman -S --needed busybox qemu-system-x86 qemu-img qemu-ui-gtk qemu-audio-pipewire qemu-audio-pa cpio gcc grub xorriso mtools libisoburn \
-        arch-install-scripts squashfs-tools zstd file kmod base-devel
+    $SUDO pacman -S --needed python openssl zstd busybox qemu-system-x86 qemu-img qemu-ui-gtk qemu-audio-pipewire qemu-audio-pa cpio gcc grub xorriso mtools libisoburn \
+        squashfs-tools file kmod
 }
 
 check_static() {
@@ -134,67 +143,53 @@ cmd_initrd() {
     echo "== listo: $B/initrd.gz ($(du -h $B/initrd.gz | cut -f1)) para kernel $V =="
 }
 
+cpk() {   # cpkgs trabajando sobre el sysroot (las descargas quedan en build/cache)
+    $SUDO $CPKGS --root "$S" --cache "$PWD/$B/cache" -y "$@"
+}
+
 cmd_sysroot() {
-    command -v pacstrap >/dev/null || die "falta pacstrap (./build.sh deps)"
-    DESKTOP=${DESKTOP:-xfce}
+    command -v zstd >/dev/null || die "falta zstd (./build.sh deps)"
+    [ ! -d $S/var/lib/pacman ] || die "build/sysroot es el viejo de Arch: sudo rm -rf --one-file-system $S"
+    DESKTOP=${DESKTOP:-lxde}
+    if [ -f $S/.carlos-desktop ] && [ "$(cat $S/.carlos-desktop)" != "$DESKTOP" ]; then
+        die "build/sysroot ya es de $(cat $S/.carlos-desktop); para cambiar a $DESKTOP: sudo umount -R $S 2>/dev/null; sudo rm -rf --one-file-system $S"
+    fi
     case "$DESKTOP" in
         xfce) DPKGS="xfce4" ;;
         lxde) DPKGS="lxde" ;;
         *) die "DESKTOP debe ser xfce o lxde" ;;
     esac
-    PKGS="base bash kmod util-linux dbus dhcpcd iproute2 nano less which file
-          linux-firmware mesa
-          xorg-server xorg-xinit xorg-xauth xf86-video-vesa xf86-video-fbdev xf86-input-libinput
-          ttf-dejavu xterm xorg-xrandr procps-ng sudo
-          grub efibootmgr dosfstools e2fsprogs dialog arch-install-scripts
-          mpv netsurf $DPKGS"
     $SUDO mkdir -p $S
-    echo "== pacstrap en $S ($DESKTOP), puede tardar y bajar ~1 GB =="
+    echo "== cpkgs -> $S ($DESKTOP), baja ~900 MB la primera vez =="
+    cpk -Sy
     # shellcheck disable=SC2086
-    $SUDO pacstrap -c -M $S $PKGS
+    cpk -S $BASE_PKGS $DPKGS
     echo "$DESKTOP" | $SUDO tee $S/.carlos-desktop >/dev/null
     echo "== sysroot listo ($( $SUDO du -sh $S | cut -f1)) =="
 }
 
 cmd_pkgs() {
-    command -v makepkg >/dev/null || die "falta makepkg (pacman base-devel)"
-    [ "$(id -u)" != 0 ] || [ -n "$ALLOW_ROOT_MAKEPKG" ] || die "makepkg no se corre como root"
     bash pkgs/build-repo.sh
 }
 
-# pacman DENTRO del sysroot, en un espacio de montajes PRIVADO (unshare): el sysroot
-# montado sobre si mismo (pacman lo exige) + arch-chroot. Al salir, el kernel tira esos
-# montajes solo: aunque algo falle, en el sistema de la Vaio no queda nada montado.
 sysroot_chroot() {      # cualquier comando dentro del sysroot
-    command -v arch-chroot >/dev/null || die "falta arch-chroot (./build.sh deps)"
     [ -d $S/usr/bin ] || die "no hay sysroot: corre ./build.sh sysroot"
-    # shellcheck disable=SC2016
-    $SUDO unshare --mount --propagation private sh -c \
-        'R=$1; shift; mount --bind "$R" "$R" && exec arch-chroot "$R" "$@"' \
-        sh "$(realpath $S)" "$@"
+    $SUDO sh pkgs/carlos-base/files/usr/bin/carlos-chroot "$(realpath $S)" "$@"
 }
-sysroot_pacman() { sysroot_chroot pacman "$@"; }
 
 cmd_add() {
     [ $# -gt 0 ] || die "uso: ./build.sh add paquete [paquete...]"
-    sysroot_pacman -Syu --needed --noconfirm "$@"   # -Syu: en Arch no se instala con la base vieja
+    [ -d $S/usr/bin ] || die "no hay sysroot: corre ./build.sh sysroot"
+    cpk -Syu "$@"
     echo "== instalado en el sysroot: $* (ahora ./build.sh sfs) =="
 }
 
-# mete el repo [carlos] dentro del sistema y deja pacman listo para usarlo
-setup_pacman() {
+# mete el repo [carlos] dentro del sistema
+setup_repo() {
     echo "== repo [carlos] -> sysroot (/usr/share/carlos/repo) =="
     $SUDO mkdir -p $S/usr/share/carlos/repo
     $SUDO rm -f $S/usr/share/carlos/repo/*
-    $SUDO cp $B/repo/*.pkg.tar.zst $B/repo/carlos.db* $B/repo/carlos.files* $S/usr/share/carlos/repo/
-    if ! grep -q '^\[carlos\]' $S/etc/pacman.conf; then
-        # va ANTES de [core]: si un paquete existe en los dos, gana el de CarlOS
-        $SUDO sed -i '/^\[core\]/i # Repositorio de CarlOS (va antes que los de Arch)\n[carlos]\nSigLevel = Optional TrustAll\nServer = file:///usr/share/carlos/repo\n' $S/etc/pacman.conf
-    fi
-    # pacstrap -M no copio los mirrors: sin esto 'pacman -Syu' no tiene servidores
-    if [ -f /etc/pacman.d/mirrorlist ] && ! grep -q '^Server' $S/etc/pacman.d/mirrorlist 2>/dev/null; then
-        $SUDO cp /etc/pacman.d/mirrorlist $S/etc/pacman.d/mirrorlist
-    fi
+    $SUDO cp $B/repo/*.cpk $B/repo/carlos.json $S/usr/share/carlos/repo/
 }
 
 sysroot_limpio() {     # nada montado dentro del sysroot (si no, entra el /dev de la Vaio a la imagen)
@@ -211,9 +206,9 @@ cmd_sfs() {
     sysroot_limpio
     command -v mksquashfs >/dev/null || die "falta squashfs-tools (./build.sh deps)"
     kernel_detect; modules_root
-    [ -f $B/repo/carlos.db.tar.zst ] && [ -z "$(find src rootfs/etc pkgs kernel -newer $B/repo/carlos.db.tar.zst -type f | head -1)" ] \
+    [ -f $B/repo/carlos.json ] && [ -z "$(find src rootfs/etc pkgs cpkgs kernel -newer $B/repo/carlos.json -type f | head -1)" ] \
         || cmd_pkgs
-    setup_pacman
+    setup_repo
 
     # Ningun archivo del sistema debe ser de tu usuario de la Vaio (las versiones viejas
     # copiaban con cp -a y /root, /etc, /usr... quedaron con dueno uid 1000).
@@ -226,21 +221,21 @@ cmd_sfs() {
     # restos de versiones viejas (antes eran archivos sueltos, ahora son paquetes)
     $SUDO rm -f $S/usr/local/bin/{apagar,reiniciar,carlos-fondo,cinfo} $S/root/.bash_profile
 
-    echo "== instalando paquetes de CarlOS con pacman =="
+    echo "== instalando paquetes de CarlOS con cpkgs =="
+    cpk -Sy
     PK=""
-    for f in $(cd $B/repo && ls *.pkg.tar.zst | grep -v -- '-debug-'); do
-        n=$(bsdtar -xOf "$B/repo/$f" .PKGINFO 2>/dev/null | sed -n 's/^pkgname = //p')
+    for n in $(python3 -I -c 'import json,sys; print(*json.load(open(sys.argv[1])))' $B/repo/carlos.json); do
         case " $REPO_ONLY " in *" $n "*) continue ;; esac     # solo repo, no imagen
-        PK="$PK /usr/share/carlos/repo/$f"
+        PK="$PK $n"
     done
     # shellcheck disable=SC2086
-    sysroot_pacman -U --noconfirm --needed --overwrite '*' $PACMAN_EXTRA $PK
+    cpk --reinstall -S $PK
 
-    # lo que es "solo repo" no se queda en la imagen (si un sfs viejo lo habia metido)
+    # lo que es "solo repo" no se queda en la imagen
     for n in $REPO_ONLY; do
-        if pacman -r $S -Qq "$n" >/dev/null 2>&1; then
+        if $CPKGS --root $S -Qq "$n" >/dev/null 2>&1; then
             echo "== $n: solo va en el repo, lo saco de la imagen =="
-            sysroot_pacman -Rns --noconfirm "$n" || true
+            cpk -Rs "$n" || true
         fi
     done
 
@@ -256,14 +251,11 @@ cmd_sfs() {
     $SUDO install -Dm644 "$K" $S/usr/lib/carlos/vmlinuz
     $SUDO install -Dm644 $B/initrd.gz $S/usr/lib/carlos/initrd.gz
 
-    if [ -d "$S/usr/lib/modules/$V" ] && pacman -r $S -Qq linux-carlos >/dev/null 2>&1; then
+    if [ -d "$S/usr/lib/modules/$V" ] && $CPKGS --root $S -Qq linux-carlos >/dev/null 2>&1; then
         echo "== modulos: del paquete linux-carlos ($V) =="
     else
         echo "== modulos del kernel $V -> sysroot (sin paquete) =="
-        for d in $S/usr/lib/modules/*; do       # borra modulos sueltos, no los de paquetes
-            [ -d "$d" ] || continue
-            pacman -r $S -Qqo "$S/usr/lib/modules/${d##*/}" >/dev/null 2>&1 || $SUDO rm -rf "$d"
-        done
+        $SUDO rm -rf $S/usr/lib/modules/*
         $SUDO mkdir -p $S/usr/lib/modules
         $SUDO cp -a "$MR/lib/modules/$V" $S/usr/lib/modules/
     fi
@@ -274,7 +266,7 @@ cmd_sfs() {
     sysroot_limpio
     # dev/ proc/ sys/ run/ tmp/ van VACIOS: se llenan al arrancar
     $SUDO mksquashfs $S $B/carlos.sfs -noappend -comp zstd -Xcompression-level 15 -quiet \
-        -wildcards -e .carlos-desktop 'var/cache/pacman/pkg/*' 'dev/*' 'proc/*' 'sys/*' 'run/*' 'tmp/*'
+        -wildcards -e .carlos-desktop 'var/cache/cpkgs/*' 'dev/*' 'proc/*' 'sys/*' 'run/*' 'tmp/*'
     NOD=$(unsquashfs -lls $B/carlos.sfs 2>/dev/null | grep -c '^[bc]' || true)
     [ "$NOD" -le 5 ] || die "el squashfs trae $NOD nodos de dispositivo: algo estaba montado en $S"
     $SUDO chown "$(id -u):$(id -g)" $B/carlos.sfs
@@ -308,7 +300,7 @@ cmd_release() {
 
     # paquetes de CarlOS (repo [carlos]) y lista de todo lo que trae la imagen
     tar czf "$R/repo-carlos-$VER.tar.gz" -C $B/repo .
-    pacman -r $S -Q > "$R/paquetes.txt"
+    $CPKGS --root $S -Q > "$R/paquetes.txt"
     BBV=$("${BUSYBOX:-busybox}" 2>&1 | head -1)
     {
         echo "# Codigo fuente de CarlOS $VER"
@@ -316,10 +308,10 @@ cmd_release() {
         echo "- **CarlOS** (cinit, cinit2, cinfo, cinstall, paquetes, build.sh): este repositorio,"
         echo "  licencia GPL-2.0-or-later. El tag de este release es el codigo exacto."
         echo "- **Kernel Linux $V** (GPL-2.0-only): \`$(basename "${KSRC:-linux-X.tar.xz}")\` de kernel.org"
-        echo "  + \`config-$V\` (config exacta) + \`carlos.fragment\` (lo que CarlOS cambia sobre la config de Arch)."
-        echo "- **BusyBox** del initramfs: ${BBV:-busybox} (paquete de Arch \`busybox\`, codigo en busybox.net)."
-        echo "- **Sistema base**: paquetes de Arch Linux sin modificar; lista exacta con versiones en"
-        echo "  \`paquetes.txt\`. El codigo y las recetas de cada uno estan en https://gitlab.archlinux.org/archlinux/packaging/packages"
+        echo "  + \`config-$V\` (config exacta) + \`carlos.fragment\` (lo que CarlOS cambia sobre la config base)."
+        echo "- **BusyBox** del initramfs: ${BBV:-busybox} (paquete de Arch de la Vaio \`busybox\`, codigo en busybox.net)."
+        echo "- **Sistema base**: paquetes de Void Linux sin modificar; lista exacta con versiones en"
+        echo "  \`paquetes.txt\`. El codigo y las recetas de cada uno estan en https://github.com/void-linux/void-packages"
     } > "$R/FUENTES.md"
     {
         echo "# CarlOS $VER (Cain)"
@@ -389,8 +381,11 @@ cmd_iso() {
     [ -f $B/initrd.gz ] || cmd_initrd
     command -v grub-mkrescue >/dev/null || die "falta grub (./build.sh deps)"
     kernel_detect
-    rm -rf $B/iso; mkdir -p $B/iso/boot/grub $B/iso/carlos
+    # si una compilacion anterior con sudo dejo build/iso como root, el rm normal falla: reintenta con sudo
+    rm -rf $B/iso 2>/dev/null || $SUDO rm -rf $B/iso
+    mkdir -p $B/iso/boot/grub $B/iso/carlos
     cp iso/boot/grub/grub.cfg $B/iso/boot/grub/
+    cp -r pkgs/carlos-instalador/files/usr/share/carlos/grub $B/iso/boot/grub/carlos   # tema: fondo de Cain
     cp "$K" $B/iso/boot/bzImage
     cp $B/initrd.gz $B/iso/boot/initrd.gz
     if [ -f $B/carlos.sfs ]; then
@@ -429,6 +424,6 @@ case "${1:-help}" in
     all)     cmd_initrd; cmd_sfs; cmd_iso ;;
     release) cmd_release ;;
     clean)   findmnt -rn -o TARGET | grep -qF "$(realpath -m $S)" && die "hay montajes en $S: sudo umount -R $S"
-             rm -rf $B/rootfs $B/iso $B/kmods $B/initrd.gz $B/carlos.sfs $B/carlos.iso $B/cinfo ;;
+             rm -rf $B/rootfs $B/iso $B/kmods $B/repo $B/initrd.gz $B/carlos.sfs $B/carlos.iso $B/cinfo ;;
     *)       sed -n '2,25p' "$0" ;;
 esac

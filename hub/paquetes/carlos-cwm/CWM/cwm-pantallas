@@ -1,0 +1,533 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""cwm-pantallas - configurador de pantallas de CWM (pygame + xrandr).
+
+  cwm-pantallas            la ventana: arrastra las pantallas como las tienes en la mesa
+  cwm-pantallas --aplicar  pone lo que guardaste para los monitores conectados (lo hace cwm-session al entrar)
+  cwm-pantallas --auto     igual, y si es un monitor nuevo lo prende al lado (lo hace CWM al conectar uno)
+
+Guarda un acomodo por cada combinacion de monitores en ~/.config/cwm/pantallas, y como usa CWM
+las pantallas en ~/.config/cwm/config.
+"""
+import configparser
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path[:0] = [os.path.dirname(os.path.realpath(__file__)), "/usr/share/cwm", os.path.dirname(os.path.realpath(__file__)) + "/../share/cwm"]
+sys.dont_write_bytecode = True
+from cwmui import FONDO, GRIS, TEXTO, VERDE, Ventana  # noqa: E402
+
+CONF = os.environ.get("CWM_CONFIG") or os.path.expanduser("~/.config/cwm")
+ROTAR = ("normal", "left", "inverted", "right")
+SEGUNDOS = 15
+
+
+# ---------------------------------------------------------------- xrandr
+class Salida:
+    def __init__(s, nombre):
+        s.nombre, s.modos, s.on, s.prim = nombre, {}, False, False     # modos: (ancho, alto) -> [hz, ...]
+        s.modo, s.hz, s.x, s.y, s.rot, s.pref = None, 0.0, 0, 0, "normal", None
+
+    def tam(s):
+        w, h = s.modo or (800, 600)
+        return (h, w) if s.rot in ("left", "right") else (w, h)
+
+    def rect(s):
+        return (s.x, s.y) + s.tam()
+
+    def estado(s):
+        return (s.nombre, s.on, s.prim, s.modo, round(s.hz, 2), s.x, s.y, s.rot)
+
+    def pon(s, e):
+        _, s.on, s.prim, s.modo, s.hz, s.x, s.y, s.rot = e
+
+
+def lee_xrandr():
+    """(salidas conectadas, nombres de las desconectadas que siguen prendidas)"""
+    txt = subprocess.run(["xrandr", "--query"], capture_output=True, text=True, check=True, env=dict(os.environ, LC_ALL="C")).stdout
+    sal, viejas, s = [], [], None
+    for ln in txt.splitlines():
+        m = re.match(r"(\S+) (connected|disconnected)( primary)?(?: (\d+)x(\d+)\+(\d+)\+(\d+))?(?: (normal|left|inverted|right))?", ln)
+        if m:
+            s = None
+            if m[2] == "disconnected":
+                if m[4]:
+                    viejas.append(m[1])
+                continue
+            s = Salida(m[1])
+            s.prim, s.on = bool(m[3]), bool(m[4])
+            if s.on:
+                s.x, s.y, s.rot = int(m[6]), int(m[7]), m[8] or "normal"
+            sal.append(s)
+            continue
+        m = re.match(r"\s+(\d+)x(\d+)\s+(.*)", ln)
+        if not m or s is None:                      # los entrelazados (1920x1080i) se saltan
+            continue
+        t = (int(m[1]), int(m[2]))
+        for hz, marca in re.findall(r"(\d+\.\d+)([*+ ]*)", m[3]):
+            hz = float(hz)
+            s.modos.setdefault(t, [])
+            if hz not in s.modos[t]:
+                s.modos[t].append(hz)
+            if "+" in marca and not s.pref:
+                s.pref = (t, hz)
+            if "*" in marca:
+                s.modo, s.hz = t, hz
+    sal = [s for s in sal if s.modos]
+    for s in sal:
+        if not s.pref:
+            t = max(s.modos, key=lambda t: t[0] * t[1])
+            s.pref = (t, s.modos[t][0])
+        if not s.modo:
+            s.modo, s.hz = s.pref
+    return sal, viejas
+
+
+def acomoda(sal):
+    """Corre todo para que la esquina de arriba quede en 0,0, y asegura una principal."""
+    on = [s for s in sal if s.on]
+    if not on:
+        return
+    mx, my = min(s.x for s in on), min(s.y for s in on)
+    for s in on:
+        s.x, s.y = s.x - mx, s.y - my
+    pr = [s for s in on if s.prim] or on[:1]
+    for s in sal:
+        s.prim = s is pr[0]
+
+
+def aplica(sal, viejas=()):
+    """Devuelve '' o el error de xrandr."""
+    if not any(s.on for s in sal):
+        return "Debe quedar al menos una pantalla encendida"
+    acomoda(sal)
+    c = ["xrandr"]
+    for s in sal:
+        c += ["--output", s.nombre]
+        if s.on:
+            c += ["--mode", "%dx%d" % s.modo] + (["--rate", "%.2f" % s.hz] if s.hz else []) + ["--pos", "%dx%d" % (s.x, s.y), "--rotate", s.rot]
+            c += ["--primary"] if s.prim else []
+        else:
+            c += ["--off"]
+    for v in viejas:
+        c += ["--output", v, "--off"]
+    r = subprocess.run(c, capture_output=True, text=True)
+    return "" if r.returncode == 0 else (r.stderr.strip().splitlines() or ["xrandr fallo"])[-1]
+
+
+# ---------------------------------------------------------------- lo guardado
+def _ini():
+    c = configparser.ConfigParser(interpolation=None, delimiters=("=",))
+    c.optionxform = str
+    try:
+        c.read(os.path.join(CONF, "pantallas"), encoding="utf-8")
+    except configparser.Error as e:
+        print("cwm-pantallas: archivo de pantallas danado, lo ignoro: %s" % e, file=sys.stderr)
+        c.clear()
+    return c
+
+
+def clave(sal):
+    return "+".join(sorted(s.nombre for s in sal))
+
+
+def guarda_perfil(sal):
+    c = _ini()
+    c[clave(sal)] = {s.nombre: "%dx%d %.2f %d,%d %s%s" % (s.modo + (s.hz, s.x, s.y, s.rot, " principal" if s.prim else ""))
+                     if s.on else "apagada" for s in sal}
+    os.makedirs(CONF, exist_ok=True)
+    with open(os.path.join(CONF, "pantallas"), "w", encoding="utf-8") as f:
+        f.write("# lo escribe cwm-pantallas: un acomodo por cada combinacion de monitores\n")
+        c.write(f)
+
+
+def pon_perfil(sal):
+    """Copia lo guardado sobre sal. False si no hay nada guardado (o ya no sirve) para estos monitores."""
+    c = _ini()
+    if clave(sal) not in c:
+        return False
+    p = c[clave(sal)]
+    for s in sal:
+        m = re.match(r"(\d+)x(\d+) ([\d.]+) (-?\d+),(-?\d+) (\w+)( principal)?$", p.get(s.nombre, ""))
+        s.on = bool(m)
+        if not m:
+            continue
+        t = (int(m[1]), int(m[2]))
+        if t not in s.modos or m[6] not in ROTAR:
+            return False
+        s.modo, s.x, s.y, s.rot, s.prim = t, int(m[4]), int(m[5]), m[6], bool(m[7])
+        s.hz = min(s.modos[t], key=lambda h: abs(h - float(m[3])))
+    return any(s.on for s in sal)
+
+
+def lee_wm():
+    d = dict(barra="principal", dock="principal", nuevas="mouse", maximizar="pantalla")
+    try:
+        for ln in open(os.path.join(CONF, "config"), encoding="utf-8"):
+            k, _, v = ln.strip().partition("=")
+            if k in d and v:
+                d[k] = v
+    except OSError:
+        pass
+    return d
+
+
+def guarda_wm(d):
+    os.makedirs(CONF, exist_ok=True)
+    with open(os.path.join(CONF, "config"), "w", encoding="utf-8") as f:
+        f.write("# lo escribe cwm-pantallas\n" + "".join("%s=%s\n" % kv for kv in d.items()))
+
+
+def recarga_cwm():
+    if shutil.which("cwm"):
+        subprocess.run(["cwm", "--recargar"], stderr=subprocess.DEVNULL)
+
+
+def sin_ventana(auto):
+    sal, viejas = lee_xrandr()
+    antes = [s.estado() for s in sal]
+    if not pon_perfil(sal):
+        if not auto:
+            return 0
+        sal, viejas = lee_xrandr()                  # monitor nuevo: se prende al lado de los demas
+        for s in sal:
+            if not s.on:
+                on = [o for o in sal if o.on]
+                s.x, s.y, s.on = max([o.x + o.tam()[0] for o in on] or [0]), 0, True
+                s.modo, s.hz = s.pref
+    if [s.estado() for s in sal] == antes and not viejas:
+        return 0
+    err = aplica(sal, viejas)
+    if err:
+        print("cwm-pantallas: " + err, file=sys.stderr)
+    return 1 if err else 0
+
+
+# ---------------------------------------------------------------- la ventana
+W, H = 860, 600
+LIENZO = (20, 62, W - 40, 250)
+COLORES = ((246, 196, 62), (92, 170, 236), (92, 200, 130), (236, 130, 110), (180, 140, 230))
+
+
+class App(Ventana):
+    def __init__(s):
+        super().__init__("Pantallas", "cwm-pantallas", (W, H))
+        s.recarga()
+        s.arr, s.msg, s.prueba = None, "", None
+
+    def recarga(s):
+        s.sal, s.viejas = lee_xrandr()
+        s.wm = lee_wm()
+        s.sel = next((x for x in s.sal if x.prim), s.sal[0] if s.sal else None)
+        s.inicio, s.wm0 = [x.estado() for x in s.sal], dict(s.wm)
+
+    def num(s, x):
+        return s.sal.index(x) + 1
+
+    def cara(s, cx, cy, r):
+        s.pg.draw.circle(s.scr, (40, 190, 80), (cx - r // 8, cy + r // 8), r)
+        s.pg.draw.circle(s.scr, (214, 246, 0), (cx, cy), r)
+        for d in (-1, 1):
+            s.pg.draw.circle(s.scr, (0, 0, 0), (cx + d * r // 3, cy - r // 5), max(2, r // 7))
+
+    # --- el dibujo de la mesa
+    def escala(s):
+        if s.arr:
+            return s.arr["esc"]
+        on = [x for x in s.sal if x.on]
+        if not on:
+            return 0.1, LIENZO[0] + 40, LIENZO[1] + 40
+        x0, y0 = min(x.x for x in on), min(x.y for x in on)
+        x1, y1 = max(x.x + x.tam()[0] for x in on), max(x.y + x.tam()[1] for x in on)
+        k = min((LIENZO[2] - 150) / (x1 - x0), (LIENZO[3] - 70) / (y1 - y0), .16)
+        return k, LIENZO[0] + LIENZO[2] / 2 - k * (x0 + x1) / 2, LIENZO[1] + LIENZO[3] / 2 - k * (y0 + y1) / 2
+
+    def en_mesa(s, x):
+        k, ox, oy = s.escala()
+        return s.pg.Rect(round(ox + x.x * k), round(oy + x.y * k), round(x.tam()[0] * k), round(x.tam()[1] * k))
+
+    def suelta(s, m):
+        """Pega la pantalla que soltaste al borde libre mas cercano de otra."""
+        otras = [o for o in s.sal if o.on and o is not m]
+        if not otras:
+            m.x = m.y = 0
+            return
+        w, h = m.tam()
+        mejor = None
+        for o in otras:
+            ox, oy, ow, oh = o.rect()
+            for lado in range(4):
+                if lado < 2:
+                    x = ox - w if lado == 0 else ox + ow
+                    y = max(oy - h + 100, min(m.y, oy + oh - 100))
+                    y = min((oy, oy + oh - h, oy + (oh - h) // 2), key=lambda v: abs(v - y)) if min(abs(y - oy), abs(y - oy - oh + h), abs(y - oy - (oh - h) // 2)) < 90 else y
+                else:
+                    y = oy - h if lado == 2 else oy + oh
+                    x = max(ox - w + 100, min(m.x, ox + ow - 100))
+                    x = min((ox, ox + ow - w, ox + (ow - w) // 2), key=lambda v: abs(v - x)) if min(abs(x - ox), abs(x - ox - ow + w), abs(x - ox - (ow - w) // 2)) < 90 else x
+                if any(x < q[0] + q[2] and q[0] < x + w and y < q[1] + q[3] and q[1] < y + h for q in (p.rect() for p in otras)):
+                    continue
+                d = (x - m.x) ** 2 + (y - m.y) ** 2
+                if mejor is None or d < mejor[0]:
+                    mejor = d, x, y
+        if mejor:
+            m.x, m.y = mejor[1:]
+
+    def reacomoda(s, x):
+        """Cambio de tamano: si quedo encima o separada de las demas, se vuelve a pegar."""
+        if x.on and not s.duplicado():
+            s.suelta(x)
+        acomoda(s.sal)
+
+    def duplicado(s):
+        on = [x for x in s.sal if x.on]
+        return len(on) > 1 and len({(x.x, x.y) for x in on}) == 1
+
+    # --- acciones
+    def pon(s, attr, v):
+        x = s.sel
+        if attr == "modo":
+            x.modo = v
+            x.hz = x.modos[v][0]
+        elif attr == "on":
+            if not v and sum(o.on for o in s.sal) == 1:
+                s.msg = "Debe quedar al menos una pantalla encendida"
+                return
+            x.on = v
+            if v:
+                otras = [o for o in s.sal if o.on and o is not x]
+                x.x, x.y = max([o.x + o.tam()[0] for o in otras] or [0]), 0
+            else:
+                x.prim = False
+        elif attr == "prim":
+            for o in s.sal:
+                o.prim = o is x
+        else:
+            setattr(x, attr, v)
+        if attr in ("modo", "rot") and s.duplicado():
+            s.extiende()
+        elif attr in ("modo", "rot"):
+            s.reacomoda(x)
+        acomoda(s.sal)
+        s.msg = ""
+
+    def extiende(s):
+        x = 0
+        for o in s.sal:
+            if o.on:
+                if o.modo not in o.modos:
+                    o.modo, o.hz = o.pref
+                o.x, o.y, x = x, 0, x + o.tam()[0]
+        acomoda(s.sal)
+
+    def duplica(s):
+        if s.duplicado():
+            for o in s.sal:
+                if o.on:
+                    o.modo, o.hz = o.pref
+            s.extiende()
+            return
+        comunes = set.intersection(*(set(o.modos) for o in s.sal))
+        if not comunes:
+            s.msg = "Estas pantallas no tienen ninguna resolución en común"
+            return
+        t = max(comunes, key=lambda t: t[0] * t[1])
+        for o in s.sal:
+            o.on, o.modo, o.hz, o.x, o.y, o.rot = True, t, o.modos[t][0], 0, 0, "normal"
+        acomoda(s.sal)
+        s.msg = "Las dos muestran lo mismo a %d×%d" % t if len(s.sal) == 2 else "Todas muestran lo mismo a %d×%d" % t
+
+    def aplicar(s):
+        acomoda(s.sal)
+        ahora = [x.estado() for x in s.sal]
+        cambio_wm, s.msg = s.wm != s.wm0, ""
+        if ahora != s.inicio:
+            err = aplica(s.sal, s.viejas)
+            if err:
+                s.msg = "No se pudo: " + err
+                viejo = [Salida(e[0]) for e in s.inicio]
+                for o, e in zip(viejo, s.inicio):
+                    o.pon(e)
+                aplica(viejo)
+                return
+            s.prueba = time.monotonic() + SEGUNDOS
+            return
+        guarda_perfil(s.sal)
+        guarda_wm(s.wm)
+        s.wm0 = dict(s.wm)
+        if cambio_wm:
+            recarga_cwm()
+        s.msg = "Guardado"
+
+    def conserva(s):
+        s.prueba = None
+        guarda_perfil(s.sal)
+        guarda_wm(s.wm)
+        s.inicio, s.wm0 = [x.estado() for x in s.sal], dict(s.wm)
+        recarga_cwm()
+        s.msg = "Guardado. CWM lo recuerda para estos monitores"
+
+    def regresa(s):
+        s.prueba = None
+        for x, e in zip(s.sal, s.inicio):
+            x.pon(e)
+        err = aplica(s.sal)
+        s.msg = "No se pudo regresar: " + err if err else "Quedó como estaba"
+
+    def identifica(s):
+        if shutil.which("cwm"):
+            subprocess.Popen(["cwm", "--identificar", ",".join("%s:%d" % (x.nombre, s.num(x)) for x in s.sal)])
+
+    # --- un cuadro
+    def cuadro(s):
+        pg, scr, L = s.pg, s.scr, s.L
+        s.zonas = []
+        scr.fill(FONDO)
+        L.pinta(scr, 2, 20, 14, "Pantallas", TEXTO)
+        L.pinta(scr, 0, 20, 40, "Arrástralas para acomodarlas como están en tu mesa. Clic para elegir una.", GRIS)
+        s.boton((W - 270, 18, 120, 30), "Identificar", s.identifica)
+        s.boton((W - 140, 18, 120, 30), "Extender" if s.duplicado() else "Duplicar", s.duplica, activo=len(s.sal) > 1)
+        pg.draw.rect(scr, (226, 233, 228), LIENZO, border_radius=8)
+        if not s.sal:
+            L.pinta(scr, 1, W // 2, 180, "xrandr no encontró pantallas", TEXTO, 1)
+            return
+        for x in sorted((x for x in s.sal if x.on), key=lambda x: x is s.sel):
+            r = s.en_mesa(x)
+            col = COLORES[(s.num(x) - 1) % len(COLORES)]
+            pg.draw.rect(scr, (50, 58, 54), r, border_radius=5)
+            pg.draw.rect(scr, col, r.inflate(-8, -8), border_radius=3)
+            if x is s.sel:
+                pg.draw.rect(scr, VERDE, r.inflate(6, 6), 3, border_radius=8)
+            grande = r.h > 90
+            if grande:
+                L.pinta(scr, 3, r.centerx, r.centery - 44, str(s.num(x)), TEXTO, 1)
+            L.pinta(scr, 1, r.centerx, r.centery + (6 if grande else -14), x.nombre if grande else "%d  %s" % (s.num(x), x.nombre), TEXTO, 1, r.w - 14)
+            L.pinta(scr, 0, r.centerx, r.centery + (24 if grande else 2), "%d×%d" % x.tam(), TEXTO, 1, r.w - 14)
+            if x.prim and r.w > 60:
+                s.cara(r.right - 20, r.y + 20, 10)
+        fx = LIENZO[0] + 12                                         # las apagadas, en fila abajo
+        for x in s.sal:
+            if x.on:
+                continue
+            t = "%d  %s (apagada)" % (s.num(x), x.nombre)
+            r = pg.Rect(fx, LIENZO[1] + LIENZO[3] - 34, L.ancho(0, t) + 20, 24)
+            pg.draw.rect(scr, (206, 214, 208), r, border_radius=5)
+            pg.draw.rect(scr, VERDE if x is s.sel else GRIS, r, 2 if x is s.sel else 1, border_radius=5)
+            L.pinta(scr, 0, r.x + 10, r.y + 4, t, TEXTO)
+            s.zonas.append((r, lambda x=x: setattr(s, "sel", x)))
+            fx = r.right + 8
+        s.cara(LIENZO[0] + LIENZO[2] - 92, LIENZO[1] + 14, 7)
+        L.pinta(scr, 0, LIENZO[0] + LIENZO[2] - 78, LIENZO[1] + 6, "= principal", GRIS)
+
+        x, y, a = s.sel, 328, s.sel.on
+        L.pinta(scr, 2, 20, y, "%d · %s" % (s.num(x), x.nombre), TEXTO, 0, 380)
+        y += 34
+        s.opcion(20, y, 390, "Estado", x.on, [("Encendida", True), ("Apagada", False)], lambda v: s.pon("on", v))
+        tams = sorted(x.modos, key=lambda t: (-t[0] * t[1], -t[0]))
+        s.opcion(20, y + 34, 390, "Resolución", x.modo, [("%d×%d%s" % (t + (" (la suya)" if t == x.pref[0] else "",)), t) for t in tams],
+                 lambda v: s.pon("modo", v), a)
+        s.opcion(20, y + 68, 390, "Frecuencia", x.hz, [("%.2f Hz" % h, h) for h in x.modos.get(x.modo, [x.hz])], lambda v: s.pon("hz", v), a)
+        s.opcion(20, y + 102, 390, "Girar", x.rot, [("Normal", "normal"), ("De lado (90°)", "left"), ("De cabeza (180°)", "inverted"),
+                                                    ("De lado, al otro lado (270°)", "right")], lambda v: s.pon("rot", v), a)
+        s.boton((148, y + 138, 262, 28), "Ya es la principal" if x.prim else "Hacerla la principal", lambda: s.pon("prim", True), activo=a and not x.prim)
+
+        L.pinta(scr, 2, 450, 328, "Cómo las usa CWM", TEXTO)
+        noms = [("%d · %s" % (s.num(o), o.nombre), o.nombre) for o in s.sal]
+        pr = [("La principal", "principal")]
+
+        def wm(k):
+            return lambda v: s.wm.__setitem__(k, v)
+        s.opcion(450, y, 390, "Barra de arriba", s.wm["barra"], pr + noms, wm("barra"))
+        s.opcion(450, y + 34, 390, "Dock", s.wm["dock"], pr + noms, wm("dock"))
+        s.opcion(450, y + 68, 390, "Ventanas nuevas", s.wm["nuevas"], [("Donde esté el mouse", "mouse")] + pr + noms, wm("nuevas"))
+        s.opcion(450, y + 102, 390, "Maximizar llena", s.wm["maximizar"], [("Solo su pantalla", "pantalla"), ("Todas las pantallas", "todas")], wm("maximizar"))
+        L.pinta(scr, 0, 450, y + 144, "Alt+F12 pasa la ventana a la otra pantalla", GRIS)
+
+        L.pinta(scr, 1, 20, H - 40, s.msg, (170, 60, 40) if s.msg.startswith(("No se", "Debe", "Estas")) else VERDE, 0, W - 330)
+        s.boton((W - 280, H - 48, 120, 32), "Cerrar", lambda: s.pg.event.post(s.pg.event.Event(s.pg.QUIT)))
+        s.boton((W - 150, H - 48, 130, 32), "Aplicar", s.aplicar, True)
+
+        s.dibuja_lista()
+        if s.prueba:
+            s.zonas = []
+            v = pg.Surface((W, H), pg.SRCALPHA)
+            v.fill((20, 30, 24, 150))
+            scr.blit(v, (0, 0))
+            r = pg.Rect(W // 2 - 220, H // 2 - 90, 440, 180)
+            pg.draw.rect(scr, FONDO, r, border_radius=10)
+            pg.draw.rect(scr, VERDE, r, 2, border_radius=10)
+            L.pinta(scr, 2, r.centerx, r.y + 24, "¿Se ve bien así?", TEXTO, 1)
+            L.pinta(scr, 0, r.centerx, r.y + 62, "Si no contestas, regresa como estaba en %d segundos." % max(0, round(s.prueba - time.monotonic())), GRIS, 1)
+            s.boton((r.x + 40, r.bottom - 60, 170, 36), "Regresar", s.regresa)
+            s.boton((r.right - 210, r.bottom - 60, 170, 36), "Dejarlo así", s.conserva, True)
+
+    def clic(s, p):
+        if s.clic_lista(p) or s.clic_zonas(p):
+            return
+        if s.prueba:
+            return
+        for x in sorted((x for x in s.sal if x.on), key=lambda x: x is not s.sel):
+            if s.en_mesa(x).collidepoint(p):
+                s.sel = x
+                if not s.duplicado() and sum(o.on for o in s.sal) > 1:
+                    s.arr = dict(s=x, p=p, x=x.x, y=x.y, esc=s.escala())
+                return
+
+    def corre(s):
+        pg, reloj = s.pg, s.pg.time.Clock()
+        while True:
+            for e in pg.event.get():
+                if e.type == pg.QUIT:
+                    if s.prueba:
+                        s.regresa()
+                    return 0
+                if e.type == pg.MOUSEMOTION:
+                    s.mouse = e.pos
+                    if s.arr:
+                        a, k = s.arr, s.arr["esc"][0]
+                        a["s"].x, a["s"].y = round(a["x"] + (e.pos[0] - a["p"][0]) / k), round(a["y"] + (e.pos[1] - a["p"][1]) / k)
+                elif e.type == pg.MOUSEBUTTONDOWN and e.button == 1:
+                    s.mouse = e.pos
+                    s.clic(e.pos)
+                elif e.type == pg.MOUSEBUTTONUP and e.button == 1 and s.arr:
+                    m, s.arr = s.arr["s"], None
+                    s.suelta(m)
+                    acomoda(s.sal)
+                elif e.type == pg.MOUSEWHEEL and s.lista:
+                    s.rueda(e.y)
+                elif e.type == pg.KEYDOWN:
+                    if e.key == pg.K_ESCAPE:
+                        if s.lista:
+                            s.lista = None
+                        elif s.prueba:
+                            s.regresa()
+                    elif e.key in (pg.K_RETURN, pg.K_KP_ENTER) and s.prueba:
+                        s.conserva()
+            if s.prueba and time.monotonic() > s.prueba:
+                s.regresa()
+            s.cuadro()
+            pg.display.flip()
+            reloj.tick(30)
+
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    try:
+        if a and a[0] in ("--aplicar", "--auto"):
+            return sin_ventana(a[0] == "--auto")
+        return App().corre()
+    except FileNotFoundError as e:
+        sys.exit("cwm-pantallas: falta %s (instala xorg-xrandr)" % e.filename)
+    except subprocess.CalledProcessError as e:
+        sys.exit("cwm-pantallas: xrandr fallo: %s" % (e.stderr or "").strip())
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Sesion de CWM: la arranca LightDM (o cualquier gestor de entrada que lea /usr/share/xsessions), o tu ~/.xinitrc
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && command -v dbus-run-session >/dev/null; then
+    exec dbus-run-session -- "$0" "$@"
+fi
+export XDG_CURRENT_DESKTOP=CWM XDG_SESSION_DESKTOP=CWM
+CONF=${XDG_CONFIG_HOME:-$HOME/.config}/cwm
+LOG=${XDG_CACHE_HOME:-$HOME/.cache}/cwm.log
+mkdir -p "${LOG%/*}"
+exec >"$LOG" 2>&1
+command -v dbus-update-activation-environment >/dev/null && dbus-update-activation-environment DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP
+
+cwm-pantallas --aplicar                 # el acomodo guardado para los monitores conectados
+cwm-fondo --olvida                      # LightDM deja puesto su fondo; sin esto CWM creeria que es el tuyo
+[ -f "$CONF/inicio" ] && sh "$CONF/inicio" &   # tus programas de arranque
+
+n=0                                     # si CWM truena lo levanta otra vez, pero no para siempre
+until cwm; do
+    n=$((n + 1)); [ $n -ge 3 ] && break
+    sleep 1
+done

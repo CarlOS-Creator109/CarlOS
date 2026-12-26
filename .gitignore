@@ -2,7 +2,8 @@
 build/
 pkgs/*/src/
 pkgs/*/pkg/
-*.pkg.tar.zst
+*.cpk
+__pycache__/
 # kernel compilado en la Dell (pesado; se rehace con kernel/dell-build.sh)
 kernel/bzImage
 kernel/modules.tar.gz

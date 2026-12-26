@@ -1,0 +1,4 @@
+#!/bin/sh
+# Cain: drivers pendientes + red (DHCP/DNS) si no la maneja NetworkManager
+exec >>/var/log/cain.out 2>&1
+exec cain -f

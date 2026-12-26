@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shutdown [-h|-P|-H|-r] [now|+0] : como el de siempre, pero solo "ahora" (es lo que usa Xfce).
+accion=poweroff
+for a in "$@"; do
+    case $a in
+        -r|--reboot) accion=reboot ;;
+        -h|-P|--poweroff) accion=poweroff ;;
+        -H|--halt) accion=halt ;;
+        -c) echo "shutdown: no hay nada que cancelar (CarlOS solo apaga ahora)"; exit 0 ;;
+        now|+0|0) ;;
+        +[1-9]*|[0-9]*:[0-9]*) echo "shutdown: CarlOS solo apaga ahora; apago ya" >&2 ;;
+    esac
+done
+exec /usr/lib/carlos/parar "$accion"

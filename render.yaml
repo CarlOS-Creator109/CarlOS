@@ -1,0 +1,15 @@
+# Render > New > Blueprint > elige este repo. Es el servidor del repo de paquetes (hub/server.py).
+services:
+  - type: web
+    name: carlos-paquetes
+    runtime: python
+    plan: free                 # se duerme a los 15 min sin visitas; mientras despierta, cpkgs puede usar el espejo de GitHub
+    rootDir: hub               # solo se vuelve a desplegar si cambia algo de hub/
+    buildCommand: "echo sin dependencias"
+    startCommand: "python3 server.py"
+    healthCheckPath: /health
+    envVars:
+      - key: GH_REPO
+        value: CarlOS-Creator109/CarlOS
+      - key: PYTHON_VERSION
+        value: "3.12.3"

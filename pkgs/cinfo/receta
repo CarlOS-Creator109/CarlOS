@@ -1,0 +1,19 @@
+# cinfo: informacion del sistema estilo fastfetch, con Cain
+pkgname=cinfo
+pkgver=0.4
+pkgrel=1
+pkgdesc="Informacion del sistema de CarlOS con el logo de Cain"
+arch=(x86_64)
+license=(GPL-2.0-or-later)
+options=(!debug)
+depends=(carlos-cain)
+makedepends=(gcc)
+
+build() {
+    gcc -O2 -static -Wall -Wno-format-truncation -Wno-parentheses -Wno-stringop-truncation \
+        -o cinfo "$startdir/../../src/cinfo.c"
+}
+
+package() {
+    install -Dm755 cinfo "$pkgdir/usr/bin/cinfo"
+}

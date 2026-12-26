@@ -1,0 +1,26 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# CarlOS, runit etapa 3: apagado. Para los servicios, avisa a todos los programas, guarda el
+# disco y lo deja en solo-lectura. Despues runit llama a reboot(2) (/etc/runit/reboot o stopit).
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+T=${CARLOS_RUNIT_TEST:-}
+SVDIR=${CARLOS_SVDIR:-/var/service}
+if [ -z "$T" ]; then exec >/dev/console 2>&1; else exec >>"${CARLOS_LOG3:-/tmp/etapa3.log}" 2>&1; fi
+echo "CarlOS: cerrando..."
+sync
+sv force-stop "$SVDIR"/* 2>/dev/null
+sv exit "$SVDIR"/* 2>/dev/null
+# a todo lo que quede: SIGTERM, 2 s para guardar, y luego SIGKILL
+kill -TERM -1 2>/dev/null
+for i in 1 2 3 4; do sleep 0.5; done
+kill -KILL -1 2>/dev/null
+sync
+if [ -z "$T" ]; then
+    swapoff -a 2>/dev/null
+    echo 1 > /proc/sys/kernel/sysrq 2>/dev/null
+    echo u > /proc/sysrq-trigger 2>/dev/null     # remonta todo en solo-lectura
+fi
+sleep 0.5
+# prueba (CARLOS_RUNIT_TEST): no dejar que runit llegue a reboot(2); el que prueba termina la VM de prueba
+[ -n "$T" ] && { echo "ETAPA3-FIN"; sleep 30; }
+exit 0

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Ctrl+Alt+Supr en la consola: reiniciar
+exec /usr/lib/carlos/parar reboot

@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# parar reboot|poweroff|halt|suspend
+# Apaga o reinicia CarlOS sin systemd: avisa a los programas, guarda el disco y le pide
+# al kernel que apague o reinicie. Lo usan reboot, poweroff, halt, shutdown, systemctl,
+# apagar, reiniciar y el servicio login1d (los botones de Xfce).
+# CARLOS_PARAR_DRY=1 solo muestra lo que haria (para probar).
+accion=${1:-poweroff}
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+
+dry() { [ -n "$CARLOS_PARAR_DRY" ]; }
+paso() { if dry; then echo "parar: $*"; else "$@"; fi; }
+
+if [ "$accion" = suspend ]; then
+    paso sh -c 'echo mem > /sys/power/state'
+    exit $?
+fi
+case $accion in reboot|poweroff|halt) ;; *) echo "uso: parar reboot|poweroff|halt|suspend" >&2; exit 2 ;; esac
+
+# Si el PID 1 es runit, el que apaga es el: runit-init 0/6 le avisa y su etapa 3
+# (/etc/runit/3) detiene los servicios, avisa a los programas y deja el disco limpio.
+pid1=${CARLOS_PARAR_PID1:-$(readlink /proc/1/exe 2>/dev/null)}
+case $pid1 in
+    */runit)
+        n=0; [ "$accion" = reboot ] && n=6          # halt = apagar (runit no distingue)
+        dry && { echo "parar: runit-init $n"; exit 0; }
+        exec runit-init "$n" ;;
+esac
+
+trap '' TERM HUP INT                  # esto tambien es de los que reciben el aviso
+paso sync
+# aviso (SIGTERM) a todo lo que corre; 2 s para que cierren y guarden
+if ! dry && [ -w /proc/sysrq-trigger ]; then
+    echo 1 > /proc/sys/kernel/sysrq 2>/dev/null
+    echo e > /proc/sysrq-trigger
+else
+    echo "parar: sysrq e (SIGTERM a todos)"
+fi
+dry || sleep 2
+paso sync
+# lo que siga montado (menos / en uso) pasa a solo-lectura: el disco queda limpio
+if ! dry && [ -w /proc/sysrq-trigger ]; then echo u > /proc/sysrq-trigger; else echo "parar: sysrq u (remonta en solo-lectura)"; fi
+dry || sleep 1
+
+# lo ultimo: la llamada reboot(2) del kernel (no depende de que sysrq este activo)
+dry && { echo "parar: reboot(2) -> $accion"; exit 0; }
+exec python3 -I - "$accion" <<'PY'
+import ctypes, sys, time
+magic = {"reboot": 0x01234567, "poweroff": 0x4321FEDC, "halt": 0xCDEF0123}[sys.argv[1]]
+libc = ctypes.CDLL(None, use_errno=True)
+libc.sync()
+libc.reboot(magic)
+time.sleep(1)
+try:                       # si reboot(2) fallo, queda sysrq
+    open("/proc/sysrq-trigger", "w").write("b" if sys.argv[1] == "reboot" else "o")
+except OSError:
+    pass
+PY

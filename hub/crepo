@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""crepo - arma y publica el repo externo de CarlOS.
+
+  ./crepo llave               crea tu llave para firmar (una sola vez; GUARDALA)
+  ./crepo nuevo NOMBRE        crea paquetes/NOMBRE/receta para que la llenes
+  ./crepo compilar [NOMBRE]   compila lo que cambio (o ese paquete); el resultado queda en salida/
+  ./crepo publicar            firma el indice y sube todo a GitHub
+  ./crepo quitar NOMBRE       lo saca del repo en la proxima publicada (no borra la receta)
+  ./crepo lista               que hay publicado y que falta por publicar
+
+Los programas en C se compilan en raiz/, un mini sistema con los paquetes de Void: asi usan las mismas
+librerias que CarlOS y no las de tu Arch. Por eso `compilar` pide sudo la primera vez.
+"""
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+AQUI = os.path.dirname(os.path.realpath(__file__))
+SALIDA, RAIZ, TMP = (os.path.join(AQUI, d) for d in ("salida", "raiz", "tmp"))
+TAG = "paquetes"
+BASE = "base-files bash dash coreutils grep sed gawk tar gzip xz bzip2 findutils diffutils patch make file binutils gcc pkg-config".split()
+NOMBRE_OK = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
+ARCHIVO_OK = re.compile(r"^[A-Za-z0-9._+-]+\.cpk$")
+
+LEE = r'''
+set -e
+source ./receta
+if [ -n "$(declare -F build)" ]; then b=1; else b=0; fi
+printf '%s\0' "$pkgname" "$pkgver" "$pkgrel" "$pkgdesc" "${arch[0]}" "${depends[*]}" "${makedepends[*]}" "${backup[*]}" \
+    "${license[0]}" "$url" "${source[*]}" "${sha256sums[*]}" "$b"
+'''
+HAZ = r'''
+set -e
+export LC_ALL=C.UTF-8 HOME=/tmp SDL_VIDEODRIVER=dummy MAKEFLAGS="-j$(nproc)"
+startdir=$1; srcdir=$2/src; pkgdir=$2/pkg
+mkdir -p "$srcdir" "$pkgdir"
+cd "$startdir"; source ./receta
+if [ -n "$(declare -F build)" ]; then cd "$srcdir"; build; fi
+cd "$srcdir"; package
+'''
+
+
+def muere(s):
+    sys.exit("\033[1;91mcrepo:\033[0m " + s)
+
+
+def di(s):
+    print("\033[1;92m::\033[0m " + s, flush=True)
+
+
+def corre(c, **k):
+    r = subprocess.run(c, **k)
+    if r.returncode:
+        muere("fallo: " + " ".join(shlex.quote(x) for x in c[:6]) + (" ..." if len(c) > 6 else ""))
+    return r
+
+
+def config():
+    d = dict(NOMBRE="extra", GITHUB="CarlOS-Creator109/CarlOS", CARLOS=os.path.dirname(AQUI), LLAVE="~/.config/crepo/extra.pem")
+    p = os.path.join(AQUI, "repo.conf")
+    for ln in open(p, encoding="utf-8") if os.path.isfile(p) else ():
+        k, _, v = ln.split("#", 1)[0].strip().partition("=")
+        if k in d and v:
+            d[k] = v
+    for k in ("CARLOS", "LLAVE"):
+        d[k] = os.path.expanduser(os.environ.get("CREPO_" + k, d[k]))
+    return d
+
+
+C = config()
+
+
+def suma(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------- recetas
+def receta(n):
+    d = os.path.join(AQUI, "paquetes", n)
+    if not NOMBRE_OK.match(n) or not os.path.isfile(d + "/receta"):
+        muere("no existe paquetes/%s/receta" % n)
+    r = subprocess.run(["bash", "-c", LEE], cwd=d, stdout=subprocess.PIPE)
+    if r.returncode:
+        muere("la receta de %s tiene un error" % n)
+    k = ("nombre", "ver", "rel", "desc", "arch", "dep", "makedep", "backup", "lic", "url", "fuentes", "sumas", "build")
+    x = dict(zip(k, r.stdout.decode().split("\0")))
+    if x["nombre"] != n:
+        muere("la carpeta se llama %s pero la receta dice pkgname=%s" % (n, x["nombre"]))
+    if not re.match(r"^\d[A-Za-z0-9._+]*$", x["ver"]) or not x["rel"].isdigit():
+        muere("%s: pkgver tiene que empezar con numero y no llevar guiones, y pkgrel es un numero" % n)
+    for k in ("dep", "makedep", "backup", "fuentes", "sumas"):
+        x[k] = x[k].split()
+    x["arch"] = "noarch" if x["arch"] == "any" else x["arch"]
+    if x["arch"] not in ("noarch", "x86_64"):
+        muere("%s: arch tiene que ser any o x86_64" % n)
+    if len(x["fuentes"]) != len(x["sumas"]):
+        muere("%s: cada cosa de source=() lleva su sha256 en sha256sums=()" % n)
+    x["dir"], x["pkgver"] = d, "%s-%s_%s" % (n, x["ver"], x["rel"])
+    return x
+
+
+def todas():
+    d = os.path.join(AQUI, "paquetes")
+    return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, "receta")))
+
+
+def huella(d):
+    """cambia si cambia cualquier archivo de la carpeta del paquete"""
+    h = hashlib.sha256()
+    for a, ds, fs in os.walk(d):
+        ds.sort()
+        for f in sorted(fs):
+            p = os.path.join(a, f)
+            h.update(os.path.relpath(p, d).encode() + b"\0" + (os.readlink(p).encode() if os.path.islink(p) else suma(p).encode()) + b"\0")
+    return h.hexdigest()
+
+
+def baja_fuentes(x, src):
+    os.makedirs(src)
+    cache = os.path.join(AQUI, "fuentes")
+    os.makedirs(cache, exist_ok=True)
+    for u, s in zip(x["fuentes"], x["sumas"]):
+        if not u.startswith("https://"):
+            muere("%s: source tiene que ser https:// (%s)" % (x["nombre"], u))
+        nom = os.path.basename(urllib.parse.urlparse(u).path) or "fuente"
+        p = os.path.join(cache, s[:12] + "-" + nom)
+        if not os.path.isfile(p) or suma(p) != s:
+            di("bajando " + u)
+            try:
+                with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "crepo"}), timeout=60) as r, open(p, "wb") as f:
+                    shutil.copyfileobj(r, f)
+            except OSError as e:
+                muere("no pude bajar %s: %s" % (u, e))
+        if suma(p) != s:
+            muere("%s no coincide con su sha256.\n  la receta dice %s\n  y salio       %s" % (nom, s, suma(p)))
+        shutil.copy(p, os.path.join(src, nom))
+        if re.search(r"\.(tar(\.\w+)?|tgz|txz)$", nom):
+            corre(["tar", "xf", nom], cwd=src)
+
+
+# ---------------------------------------------------------------- compilar
+def cpkgs(*a):
+    p = os.path.join(C["CARLOS"], "cpkgs/cpkgs")
+    if not os.path.isfile(p):
+        muere("no encuentro %s: hub/ tiene que estar dentro de la carpeta de CarlOS" % p)
+    conf = os.path.join(TMP, "cpkgs.conf")          # solo Void: la raiz para compilar no depende de este repo
+    os.makedirs(os.path.join(TMP, "keys"), exist_ok=True)
+    shutil.copy(os.path.join(C["CARLOS"], "cpkgs/keys/void.pem"), os.path.join(TMP, "keys"))
+    with open(conf, "w") as f:
+        f.write("repo void https://repo-default.voidlinux.org/current void.pem\nvirtual awk gawk\n")
+    corre(SUDO + [sys.executable, "-I", p, "--root", RAIZ, "--config", conf, "--cache", os.path.join(AQUI, "cache"), "-y"] + list(a))
+
+
+SUDO = [] if os.geteuid() == 0 else ["sudo"]
+
+
+def en_raiz(cmd):
+    """corre como usuario normal dentro de raiz/, con /proc y /dev propios que se quitan solos al terminar"""
+    uid, gid = (os.getuid(), os.getgid()) if os.getuid() else (65534, 65534)
+    sh = ('R=$1; U=$2; shift 2; mkdir -p "$R/dev" "$R/proc" "$R/tmp" && mount --rbind /dev "$R/dev" && mount -t proc proc "$R/proc" && '
+          'mount -t tmpfs -o mode=1777 tmpfs "$R/tmp" && exec chroot --userspec="$U" "$R" "$@"')
+    return subprocess.run(SUDO + ["unshare", "--mount", "--pid", "--fork", "--net", "--propagation", "private", "sh", "-c", sh, "sh", RAIZ, "%d:%d" % (uid, gid),
+                                  "/usr/bin/env", "-i", "PATH=/usr/bin:/usr/sbin"] + cmd).returncode
+
+
+def prepara_raiz(deps):
+    marca = os.path.join(RAIZ, "var/lib/cpkgs/local.json")
+    hay = json.load(open(marca)) if os.path.isfile(marca) else {}
+    faltan = [d for d in BASE + deps if re.split("[<>]", d)[0] not in hay]
+    if not hay:
+        di("armando raiz/ para compilar (la primera vez baja unos 200 MB)")
+    if faltan or not hay:
+        cpkgs("-Sy", *faltan)
+
+
+def librerias(pkg):
+    """librerias que piden y que traen los binarios (cpkgs las revisa antes de instalar)"""
+    pide, trae = set(), set()
+    if not shutil.which("readelf"):
+        muere("falta readelf (sudo pacman -S binutils)")
+    for a, _, fs in os.walk(pkg):
+        for f in fs:
+            p = os.path.join(a, f)
+            if os.path.islink(p) or not os.path.isfile(p) or open(p, "rb").read(4) != b"\x7fELF":
+                continue
+            t = subprocess.run(["readelf", "-d", p], capture_output=True, text=True, env=dict(os.environ, LC_ALL="C")).stdout
+            pide |= set(re.findall(r"\(NEEDED\).*\[(.+?)\]", t))
+            trae |= set(re.findall(r"\(SONAME\).*\[(.+?)\]", t))
+    return sorted(pide - trae), sorted(trae)
+
+
+def empaca(x, pkg):
+    meta = {"conf_files": ["/" + b.lstrip("/") for b in x["backup"]]}
+    nom = "%s.%s.cpk" % (x["pkgver"], x["arch"])
+    if not ARCHIVO_OK.match(nom):
+        muere("nombre de archivo raro: " + nom)
+    if not os.listdir(pkg):
+        muere("%s: package() no puso nada en $pkgdir" % x["nombre"])
+    tam = 0
+    for a, ds, fs in os.walk(pkg):
+        for f in ds + fs:
+            st = os.lstat(os.path.join(a, f))
+            if f in fs:
+                tam += st.st_size
+            if st.st_mode & 0o6000 and f in fs:
+                print("  \033[1;93mojo:\033[0m /%s lleva setuid/setgid" % os.path.relpath(os.path.join(a, f), pkg))
+
+    def dueno(t):
+        t.uid = t.gid = 0
+        t.uname = t.gname = "root"
+        return t
+    os.makedirs(SALIDA, exist_ok=True)
+    p = os.path.join(SALIDA, nom)
+    with open(p + ".tmp", "wb") as f:
+        z = subprocess.Popen(["zstd", "-qc", "-19", "-T0"], stdin=subprocess.PIPE, stdout=f)
+        with tarfile.open(fileobj=z.stdin, mode="w|", format=tarfile.PAX_FORMAT) as t:
+            d = json.dumps(meta).encode()
+            i = tarfile.TarInfo(".CPK.json")
+            i.size = len(d)
+            t.addfile(i, io.BytesIO(d))
+            for e in sorted(os.listdir(pkg)):
+                t.add(os.path.join(pkg, e), e, filter=dueno)
+        z.stdin.close()
+        if z.wait():
+            muere("fallo zstd")
+    os.replace(p + ".tmp", p)
+    pide, trae = librerias(pkg)
+    r = {"pkgver": x["pkgver"], "architecture": x["arch"], "short_desc": x["desc"], "license": x["lic"], "homepage": x["url"],
+         "run_depends": [d if re.search("[<>]", d) else d + ">=0" for d in x["dep"]], "conf_files": meta["conf_files"],
+         "shlib-requires": pide, "shlib-provides": trae, "installed_size": tam, "filename-sha256": suma(p), "filename-size": os.path.getsize(p)}
+    return nom, {k: v for k, v in r.items() if v != "" and v != []}
+
+
+def compila(n, fuerza):
+    x = receta(n)
+    marca, hu = os.path.join(SALIDA, n + ".json"), huella(x["dir"])
+    if os.path.isfile(marca) and not fuerza:
+        v = json.load(open(marca))
+        if v["huella"] == hu and os.path.isfile(os.path.join(SALIDA, v["archivo"])):
+            return False
+    di("compilando " + x["pkgver"])
+    afuera = x["arch"] == "noarch" and x["build"] == "0" and not x["makedep"]       # puros scripts: no hace falta la raiz
+    base = os.path.join(TMP, "obra") if afuera else os.path.join(RAIZ, "obra")
+    if not afuera:
+        prepara_raiz(x["makedep"])
+        corre(SUDO + ["rm", "-rf", "--one-file-system", base])
+        corre(SUDO + ["install", "-d", "-o", str(os.getuid()), "-g", str(os.getgid()), base])
+    else:
+        shutil.rmtree(base, ignore_errors=True)
+        os.makedirs(base)
+    shutil.copytree(x["dir"], base + "/receta", symlinks=True)
+    baja_fuentes(x, base + "/src")
+    if os.getuid() == 0 and not afuera:
+        corre(["chown", "-R", "65534:65534", base])
+    if afuera:
+        rc = subprocess.run(["bash", "-c", HAZ, "sh", base + "/receta", base]).returncode
+    else:
+        rc = en_raiz(["bash", "-c", HAZ, "sh", "/obra/receta", "/obra"])
+    if rc:
+        muere("no compilo " + n)
+    arch, info = empaca(x, base + "/pkg")
+    for v in os.listdir(SALIDA):                    # la version anterior ya no hace falta aqui
+        if v != arch and v.endswith(".cpk") and v.rpartition("-")[0] == n:
+            os.unlink(os.path.join(SALIDA, v))
+    with open(marca, "w") as f:
+        json.dump(dict(archivo=arch, huella=hu, info=info), f, indent=1)
+    di("listo %s (%.1f KB)" % (arch, info["filename-size"] / 1024))
+    return True
+
+
+# ---------------------------------------------------------------- firmar y publicar
+def publica_pem():
+    return os.path.join(AQUI, "llave-publica.pem")
+
+
+def llave():
+    p = C["LLAVE"]
+    if os.path.exists(p):
+        di("ya tienes llave en %s (no la toco)" % p)
+    else:
+        os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+        corre(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:4096", "-out", p], stderr=subprocess.DEVNULL)
+        os.chmod(p, 0o600)
+        di("llave privada nueva: " + p)
+        print("   Haz una copia en una USB. Nunca la subas a GitHub ni se la pases a nadie: con ella se firma lo que")
+        print("   se instala como root en todas las CarlOS. Si la pierdes, hay que cambiar la llave en todas.")
+    corre(["openssl", "pkey", "-in", p, "-pubout", "-out", publica_pem()])
+    di("llave publica: llave-publica.pem (esta si va al repo)")
+    k = os.path.join(C["CARLOS"], "cpkgs/keys")
+    if os.path.isdir(k):
+        shutil.copy(publica_pem(), os.path.join(k, C["NOMBRE"] + ".pem"))
+        di("y copiada a %s/%s.pem, para la proxima ISO" % (k, C["NOMBRE"]))
+
+
+def firma(datos):
+    if not os.path.isfile(C["LLAVE"]):
+        muere("no hay llave: corre ./crepo llave")
+    r = subprocess.run(["openssl", "dgst", "-sha256", "-sign", C["LLAVE"]], input=datos, stdout=subprocess.PIPE)
+    if r.returncode:
+        muere("no pude firmar")
+    return b"CPKREPO1 " + base64.b64encode(r.stdout) + b"\n" + datos
+
+
+def abre(b):
+    """verifica un repo.cpkrepo con la llave publica y devuelve el indice"""
+    cab, _, cuerpo = b.partition(b"\n")
+    os.makedirs(TMP, exist_ok=True)
+    f = os.path.join(TMP, "firma")
+    with open(f, "wb") as o:
+        o.write(base64.b64decode(cab[9:]))
+    r = subprocess.run(["openssl", "dgst", "-sha256", "-verify", publica_pem(), "-signature", f], input=cuerpo, capture_output=True)
+    if not cab.startswith(b"CPKREPO1 ") or r.returncode:
+        muere("el indice que esta en GitHub no lleva TU firma. No publico nada encima: revisa quien lo cambio.")
+    return json.loads(cuerpo)
+
+
+def gh(*a, **k):
+    return subprocess.run(["gh"] + list(a) + ["-R", C["GITHUB"]], capture_output=True, text=True, **k)
+
+
+def en_github():
+    """(indice publicado, nombres de archivo que hay). Sin release todavia: ({}, None)"""
+    if not shutil.which("gh"):
+        muere("falta gh (sudo pacman -S github-cli, y luego gh auth login)")
+    r = gh("release", "view", TAG, "--json", "assets")
+    if r.returncode:
+        if "release not found" in r.stderr:
+            return {}, None
+        muere("GitHub: " + (r.stderr.strip() or "no contesto"))
+    hay = [a["name"] for a in json.loads(r.stdout)["assets"]]
+    if "repo.cpkrepo" not in hay:
+        return {}, hay
+    os.makedirs(TMP, exist_ok=True)
+    r = gh("release", "download", TAG, "-p", "repo.cpkrepo", "-D", TMP, "--clobber")
+    if r.returncode:
+        muere("GitHub: " + r.stderr.strip())
+    return abre(open(os.path.join(TMP, "repo.cpkrepo"), "rb").read()), hay
+
+
+def quitados():
+    p = os.path.join(AQUI, "quitados")
+    return set(open(p).read().split()) if os.path.isfile(p) else set()
+
+
+def nuevo_indice(viejo):
+    paq = {n: p for n, p in viejo.get("paquetes", {}).items() if n not in quitados()}
+    subir = []
+    for n in todas():
+        m = os.path.join(SALIDA, n + ".json")
+        if n in quitados() or not os.path.isfile(m):
+            continue
+        v = json.load(open(m))
+        if v["huella"] != huella(os.path.join(AQUI, "paquetes", n)):
+            muere("%s cambio desde que lo compilaste: corre ./crepo compilar" % n)
+        a = paq.get(n)
+        if a and a["filename-sha256"] == v["info"]["filename-sha256"]:
+            continue
+        if a and a["pkgver"] == v["info"]["pkgver"]:
+            muere("%s ya esta publicado y salio distinto: sube el pkgrel de la receta y vuelve a compilar" % a["pkgver"])
+        if suma(os.path.join(SALIDA, v["archivo"])) != v["info"]["filename-sha256"]:
+            muere("%s no coincide con lo que se compilo: corre ./crepo compilar %s" % (v["archivo"], n))
+        paq[n] = v["info"]
+        subir.append(v["archivo"])
+    return paq, subir
+
+
+def archivo_de(p):
+    return "%s.%s.cpk" % (p["pkgver"], p["architecture"])
+
+
+def publicar():
+    viejo, hay = en_github()
+    paq, subir = nuevo_indice(viejo)
+    if not subir and paq == viejo.get("paquetes"):
+        di("no hay nada nuevo que publicar")
+        return
+    for a in subir:
+        print("  + " + a)
+    for n in sorted(set(viejo.get("paquetes", {})) - set(paq)):
+        print("  - " + n)
+    serie = max(int(time.time()), viejo.get("serie", 0) + 1)
+    datos = json.dumps({"nombre": C["NOMBRE"], "serie": serie, "paquetes": paq}, sort_keys=True, ensure_ascii=False).encode()
+    f = os.path.join(SALIDA, "repo.cpkrepo")
+    b = firma(datos)
+    abre(b)                                         # que la llave publica del repo sea la pareja de la privada
+    with open(f, "wb") as o:
+        o.write(b)
+    if hay is None:
+        di("creando el release '%s' en %s" % (TAG, C["GITHUB"]))
+        r = gh("release", "create", TAG, "--title", "Paquetes (" + C["NOMBRE"] + ")", "--notes",
+               "Almacen de paquetes de cpkgs. Lo maneja crepo: no lo edites a mano.", "--latest=false")
+        if r.returncode:
+            muere("GitHub: " + r.stderr.strip() + "\n  (si el repo esta vacio, primero sube algo con git push)")
+        hay = []
+    di("subiendo %d paquetes" % len(subir))
+    for a in subir:                                 # primero los paquetes, y hasta el final el indice que los menciona
+        r = gh("release", "upload", TAG, os.path.join(SALIDA, a), "--clobber")
+        if r.returncode:
+            muere("GitHub: " + r.stderr.strip())
+    r = gh("release", "upload", TAG, f, publica_pem(), "--clobber")
+    if r.returncode:
+        muere("GitHub: " + r.stderr.strip())
+    vivos = {archivo_de(p) for p in list(paq.values()) + list(viejo.get("paquetes", {}).values())}     # la version anterior se queda un rato
+    for a in hay:
+        if a.endswith(".cpk") and a not in vivos:
+            gh("release", "delete-asset", TAG, a, "-y")
+    di("publicado: %d paquetes, serie %d" % (len(paq), serie))
+
+
+PLANTILLA = '''# %s
+pkgname=%s
+pkgver=0.1
+pkgrel=1                        # sube este si cambias la receta y no la version
+pkgdesc="Que hace, en una linea"
+url=""
+license=(GPL-2.0-or-later)
+arch=(x86_64)                   # any si son puros scripts
+depends=()                      # paquetes de Void o de CarlOS que necesita para correr
+makedepends=()                  # los que necesita solo para compilarse (libX11-devel, SDL2-devel...)
+source=()                       # https://... ; lo que pongas en esta carpeta esta en $startdir
+sha256sums=()                   # uno por cada source
+
+build() {
+    make
+}
+
+package() {
+    make DESTDIR="$pkgdir" PREFIX=/usr install
+}
+'''
+
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__)
+        return
+    op, r = a[0], a[1:]
+    if op == "llave":
+        llave()
+    elif op == "nuevo" and len(r) == 1:
+        d = os.path.join(AQUI, "paquetes", r[0])
+        if not NOMBRE_OK.match(r[0]) or os.path.exists(d):
+            muere("ese nombre no sirve o ya existe")
+        os.makedirs(d)
+        with open(d + "/receta", "w") as f:
+            f.write(PLANTILLA % (r[0], r[0]))
+        di("llena paquetes/%s/receta y luego: ./crepo compilar %s" % (r[0], r[0]))
+    elif op == "compilar":
+        hizo = [n for n in (r or todas()) if compila(n, bool(r))]
+        di("%d compilados. Sigue: ./crepo publicar" % len(hizo) if hizo else "todo estaba al dia")
+    elif op == "publicar":
+        publicar()
+    elif op == "quitar" and len(r) == 1:
+        q = quitados() | {r[0]}
+        with open(os.path.join(AQUI, "quitados"), "w") as f:
+            f.write("\n".join(sorted(q)) + "\n")
+        di("%s sale en la proxima ./crepo publicar (para regresarlo borralo del archivo 'quitados')" % r[0])
+    elif op == "lista":
+        v, _ = en_github()
+        for n, p in sorted(v.get("paquetes", {}).items()):
+            print("  publicado  %-28s %s" % (p["pkgver"], p.get("short_desc", "")))
+        for x in nuevo_indice(v)[1]:
+            print("  \033[1;93mpendiente\033[0m  " + x)
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except KeyboardInterrupt:
+        sys.exit("\ncancelado")

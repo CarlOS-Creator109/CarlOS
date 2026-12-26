@@ -1,0 +1,84 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# cwm-energia apagar|reiniciar|suspender|hibernar
+#   puede         que se puede hacer en esta maquina (lo pregunta el menu de apagado)
+#   diagnostico   que falta para poder hibernar, con los comandos para tu equipo
+# Habla con org.freedesktop.login1: lo mismo contesta systemd (Arch, Debian...), elogind (Void) y el login1d de CarlOS.
+
+L=org.freedesktop.login1
+login1() { m=$1; shift; dbus-send --system --print-reply=literal --reply-timeout=20000 --dest=$L /org/freedesktop/login1 $L.Manager.$m "$@" 2>&1; }
+puede() { case $(login1 "Can$1") in *yes*|*challenge*) return 0 ;; esac; return 1; }
+aviso() { echo "cwm-energia: $1" >&2; command -v cwm >/dev/null && [ -n "$DISPLAY" ] && cwm --aviso "$1"; }
+
+haz() {         # haz Metodo "texto" comandos de respaldo...
+    m=$1; t=$2; shift 2
+    r=$(login1 "$m" boolean:false) && return 0
+    for c in "$@"; do command -v "${c%% *}" >/dev/null && $c 2>/dev/null && return 0; done
+    case $r in
+        *InteractiveAuthorization*|*AccessDenied*|*"not authorized"*) r="el sistema pide permiso de administrador (puede haber otra sesión abierta)" ;;
+        *ServiceUnknown*|*NotSupported*|*"Failed to connect"*|*"not provided"*) r="este sistema no lo permite" ;;
+        *) r=$(printf %s "$r" | tail -n 1 | sed 's/^Error [^:]*: //') ;;
+    esac
+    aviso "No se pudo $t: $r"
+    return 1
+}
+
+diagnostico() {
+    ram=$(awk '/^MemTotal/{print $2}' /proc/meminfo); bien=1
+    sw=$(awk 'NR>1 && $1 !~ /zram/ {s+=$3} END{print s+0}' /proc/swaps)
+    quien=$(awk 'NR>1 && $1 !~ /zram/ {print $1, $2; exit}' /proc/swaps)
+    swdev=${quien% *}; tipo=${quien##* }
+    echo "== Hibernar: guarda la memoria en la swap, apaga, y al prender sigue donde estabas =="
+    echo
+    if grep -qw disk /sys/power/state 2>/dev/null; then echo "[bien] el kernel sabe hibernar"
+    else echo "[mal]  este kernel no sabe hibernar (CONFIG_HIBERNATION)"; bien=0; fi
+    if [ "$sw" -eq 0 ]; then echo "[mal]  no hay swap en disco (zram no sirve para esto)"; bien=0
+    elif [ "$sw" -lt $((ram / 2)) ]; then echo "[ojo]  la swap ($((sw / 1024)) MB) es chica para tu RAM ($((ram / 1024)) MB): puede fallar con muchas cosas abiertas"
+    else echo "[bien] swap: $swdev, $((sw / 1024)) MB (RAM: $((ram / 1024)) MB)"; fi
+    if grep -q 'resume=' /proc/cmdline; then echo "[bien] el arranque ya trae resume="
+    elif [ -d /sys/firmware/efi ] && [ -d /run/systemd/system ]; then echo "[bien] con UEFI y systemd no hace falta resume="
+    else echo "[mal]  falta resume= en el arranque: sin eso guarda todo pero al prender arranca de cero"; bien=0; fi
+    if [ -f /etc/mkinitcpio.conf ]; then
+        if grep -E '^HOOKS=' /etc/mkinitcpio.conf | grep -qwE 'resume|systemd'; then echo "[bien] mkinitcpio sabe despertar"
+        else echo "[mal]  falta el hook 'resume' en /etc/mkinitcpio.conf"; bien=0; fi
+    fi
+    puede Hibernate && echo "[bien] el sistema dice que si puede hibernar" || echo "[--]   el sistema todavia dice que no puede"
+    echo
+    [ $bien = 1 ] && { echo "Todo listo."; return; }
+    if [ ! -f /etc/mkinitcpio.conf ] || [ ! -f /etc/default/grub ]; then
+        echo "Los pasos automaticos solo los se para Arch con GRUB. Aqui falta configurar lo que dice [mal]."; return
+    fi
+    echo "Pasos (copialos uno por uno; hacen copia .bak de lo que cambian):"
+    if [ "$sw" -eq 0 ]; then
+        gb=$((ram / 1048576 + 1))
+        [ "$(findmnt -no FSTYPE /)" = btrfs ] && { echo "  Tu disco es btrfs: ahi el archivo de swap lleva otros pasos, mira la wiki de Arch (Btrfs#Swap file)."; return; }
+        echo "  # 1. un archivo de swap de ${gb} GB"
+        echo "  sudo mkswap -U clear --size ${gb}G --file /swapfile && sudo swapon /swapfile"
+        echo "  echo '/swapfile none swap defaults 0 0' | sudo tee -a /etc/fstab"
+        swdev=/swapfile; tipo=file
+    else echo "  # 1. la swap ya esta"; fi
+    if ! grep -E '^HOOKS=' /etc/mkinitcpio.conf | grep -qwE 'resume|systemd'; then
+        echo "  # 2. que el arranque sepa despertar"
+        echo "  sudo sed -i.bak '/^HOOKS=/s/ filesystems/ resume filesystems/' /etc/mkinitcpio.conf && sudo mkinitcpio -P"
+    fi
+    if ! grep -q 'resume=' /proc/cmdline; then
+        echo "  # 3. decirle donde esta guardado"
+        if [ "$tipo" = file ]; then
+            echo "  R=\"resume=UUID=\$(findmnt -no UUID -T $swdev) resume_offset=\$(sudo filefrag -v $swdev | awk '\$1==\"0:\"{print \$4+0}')\"; echo \$R"
+        else echo "  R=\"resume=UUID=$(lsblk -no UUID "$swdev" 2>/dev/null)\"; echo \$R"; fi
+        printf '%s\n' '  sudo sed -i.bak "/^GRUB_CMDLINE_LINUX_DEFAULT=/s|=.|&$R |" /etc/default/grub'
+        echo "  grep CMDLINE_LINUX_DEFAULT /etc/default/grub     # revisa que se vea bien"
+        echo "  sudo grub-mkconfig -o /boot/grub/grub.cfg"
+    fi
+    echo "Luego reinicia y vuelve a correr: cwm-energia diagnostico"
+}
+
+case $1 in
+    apagar)    haz PowerOff apagar apagar "systemctl poweroff" "sudo -n poweroff" ;;
+    reiniciar) haz Reboot reiniciar reiniciar "systemctl reboot" "sudo -n reboot" ;;
+    suspender) haz Suspend suspender "systemctl suspend" ;;
+    hibernar)  haz Hibernate hibernar "systemctl hibernate" ;;
+    puede)     for x in PowerOff:apagar Reboot:reiniciar Suspend:suspender Hibernate:hibernar; do puede "${x%:*}" && echo "${x#*:}"; done; exit 0 ;;
+    diagnostico) diagnostico ;;
+    *) echo "uso: cwm-energia apagar|reiniciar|suspender|hibernar|puede|diagnostico" >&2; exit 2 ;;
+esac

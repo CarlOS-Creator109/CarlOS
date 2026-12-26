@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# carlos-chroot RAIZ comando...   corre algo dentro de otro sistema, con /dev /proc
+# /sys montados en un espacio privado (al salir no queda nada montado).
+[ $# -ge 2 ] || { echo "uso: carlos-chroot RAIZ comando..."; exit 1; }
+[ "$(id -u)" = 0 ] || exec sudo sh "$0" "$@"
+R=$1; shift
+exec unshare --mount --propagation private sh -c '
+    R=$1; shift
+    mount --rbind /dev "$R/dev" && mount -t proc proc "$R/proc" &&
+    mount --rbind /sys "$R/sys" && mount -t tmpfs tmpfs "$R/run" &&
+    mount -t tmpfs -o mode=1777 tmpfs "$R/tmp" || exit 1
+    if [ -s /etc/resolv.conf ]; then            # red dentro (para cpkgs)
+        cp -L /etc/resolv.conf "$R/run/resolv.conf"
+        [ -L "$R/etc/resolv.conf" ] || [ -e "$R/etc/resolv.conf" ] || : > "$R/etc/resolv.conf"
+        mount --bind "$R/run/resolv.conf" "$R/etc/resolv.conf"
+    fi
+    exec env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin chroot "$R" "$@"
+' sh "$R" "$@"

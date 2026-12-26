@@ -5,10 +5,18 @@ D=/usr/share/backgrounds/carlos
 sleep 3
 RES=$(xrandr 2>/dev/null | awk '/\*/{print $1; exit}')
 W=${RES%x*}; H=${RES#*x}
-F=$D/cain-16x9.png
+FORMA=16x9
 if [ -n "$H" ] && [ "$H" -gt 0 ] 2>/dev/null && [ $((W * 100 / H)) -lt 150 ]; then
-    F=$D/cain-4x3.png
+    FORMA=4x3
 fi
+F=$D/cain-$FORMA.png
+
+# Cain con gorro del 24 de noviembre al 2 de enero (CARLOS_NAVIDAD=1/0 fuerza la temporada)
+MD=$(date +%m%d)
+NAV=0
+if [ -n "$CARLOS_NAVIDAD" ]; then NAV=$CARLOS_NAVIDAD
+elif [ "$MD" -ge 1124 ] || [ "$MD" -le 102 ]; then NAV=1; fi
+if [ "$NAV" = 1 ] && [ -r "$D/cain-$FORMA-navidad.png" ]; then F=$D/cain-$FORMA-navidad.png; fi
 
 if pgrep -x xfdesktop >/dev/null; then
     # una entrada por cada monitor conectado (xfdesktop usa el nombre de la salida)
