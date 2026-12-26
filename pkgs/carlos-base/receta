@@ -1,6 +1,6 @@
 # Base de CarlOS: init de la etapa 2, escritorio automatico, identidad
 pkgname=carlos-base
-pkgver=0.11
+pkgver=0.13
 pkgrel=1
 pkgdesc="Base de CarlOS: cinit2, escritorio automatico, apagar/reiniciar (sin systemd) y os-release"
 arch=(any)
@@ -12,6 +12,6 @@ backup=(etc/hostname etc/locale.conf)
 package() {
     cp -a "$startdir/files/." "$pkgdir/"
     install -Dm644 "$startdir/../../rootfs/etc/carlos-release" "$pkgdir/etc/carlos-release"
-    chmod 755 "$pkgdir/usr/lib/carlos/cinit2" "$pkgdir/usr/lib/carlos/parar" "$pkgdir/usr/lib/carlos/login1d" "$pkgdir"/usr/bin/* "$pkgdir"/etc/cpkgs/hooks.d/*
+    chmod 755 "$pkgdir/usr/lib/carlos/cinit2" "$pkgdir/usr/lib/carlos/parar" "$pkgdir/usr/lib/carlos/login1d" "$pkgdir/usr/lib/carlos/sesion-cwm" "$pkgdir"/usr/bin/* "$pkgdir"/etc/cpkgs/hooks.d/*
     chmod 440 "$pkgdir"/etc/sudoers.d/20-carlos-apagar     # sudo ignora los archivos con otro permiso
 }

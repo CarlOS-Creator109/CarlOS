@@ -9,6 +9,8 @@
   ./crepo quitar NOMBRE       lo saca del repo en la proxima publicada (no borra la receta)
   ./crepo lista               que hay publicado y que falta por publicar
 
+Para CarlOS 32 (i686) lo mismo con BITS=32 delante:  BITS=32 ./crepo compilar && BITS=32 ./crepo publicar
+
 Los programas en C se compilan en raiz/, un mini sistema con los paquetes de Void: asi usan las mismas
 librerias que CarlOS y no las de tu Arch. Por eso `compilar` pide sudo la primera vez.
 """
@@ -29,7 +31,9 @@ import urllib.parse
 import urllib.request
 
 AQUI = os.path.dirname(os.path.realpath(__file__))
-SALIDA, RAIZ, TMP = (os.path.join(AQUI, d) for d in ("salida", "raiz", "tmp"))
+SALIDA, RAIZ, TMP = (os.path.join(AQUI, d) for d in (("salida32", "raiz32", "tmp") if os.environ.get("BITS") == "32" else ("salida", "raiz", "tmp")))
+ARCH = "i686" if os.environ.get("BITS") == "32" else "x86_64"
+INDICE = {"x86_64": "repo.cpkrepo", "i686": "repo-i686.cpkrepo"}
 TAG = "paquetes"
 BASE = "base-files bash dash coreutils grep sed gawk tar gzip xz bzip2 findutils diffutils patch make file binutils gcc pkg-config".split()
 NOMBRE_OK = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
@@ -39,7 +43,7 @@ LEE = r'''
 set -e
 source ./receta
 if [ -n "$(declare -F build)" ]; then b=1; else b=0; fi
-printf '%s\0' "$pkgname" "$pkgver" "$pkgrel" "$pkgdesc" "${arch[0]}" "${depends[*]}" "${makedepends[*]}" "${backup[*]}" \
+printf '%s\0' "$pkgname" "$pkgver" "$pkgrel" "$pkgdesc" "${arch[*]}" "${depends[*]}" "${makedepends[*]}" "${backup[*]}" \
     "${license[0]}" "$url" "${source[*]}" "${sha256sums[*]}" "$b"
 '''
 HAZ = r'''
@@ -107,9 +111,12 @@ def receta(n):
         muere("%s: pkgver tiene que empezar con numero y no llevar guiones, y pkgrel es un numero" % n)
     for k in ("dep", "makedep", "backup", "fuentes", "sumas"):
         x[k] = x[k].split()
-    x["arch"] = "noarch" if x["arch"] == "any" else x["arch"]
-    if x["arch"] not in ("noarch", "x86_64"):
-        muere("%s: arch tiene que ser any o x86_64" % n)
+    arqs = x["arch"].split()
+    if arqs != ["any"] and (not arqs or set(arqs) - set(INDICE)):
+        muere("%s: arch tiene que ser any, o x86_64, i686 o los dos" % n)
+    # los any se compilan una sola vez, con los de 64: el indice de 32 apunta al mismo archivo
+    x["toca"] = ARCH in arqs or (arqs == ["any"] and ARCH == "x86_64")
+    x["arch"] = "noarch" if arqs == ["any"] else ARCH
     if len(x["fuentes"]) != len(x["sumas"]):
         muere("%s: cada cosa de source=() lleva su sha256 en sha256sums=()" % n)
     x["dir"], x["pkgver"] = d, "%s-%s_%s" % (n, x["ver"], x["rel"])
@@ -165,7 +172,7 @@ def cpkgs(*a):
     shutil.copy(os.path.join(C["CARLOS"], "cpkgs/keys/void.pem"), os.path.join(TMP, "keys"))
     with open(conf, "w") as f:
         f.write("repo void https://repo-default.voidlinux.org/current void.pem\nvirtual awk gawk\n")
-    corre(SUDO + [sys.executable, "-I", p, "--root", RAIZ, "--config", conf, "--cache", os.path.join(AQUI, "cache"), "-y"] + list(a))
+    corre(SUDO + ["env", "CPKGS_ARCH=" + ARCH, sys.executable, "-I", p, "--root", RAIZ, "--config", conf, "--cache", os.path.join(AQUI, "cache"), "-y"] + list(a))
 
 
 SUDO = [] if os.geteuid() == 0 else ["sudo"]
@@ -176,7 +183,7 @@ def en_raiz(cmd):
     uid, gid = (os.getuid(), os.getgid()) if os.getuid() else (65534, 65534)
     sh = ('R=$1; U=$2; shift 2; mkdir -p "$R/dev" "$R/proc" "$R/tmp" && mount --rbind /dev "$R/dev" && mount -t proc proc "$R/proc" && '
           'mount -t tmpfs -o mode=1777 tmpfs "$R/tmp" && exec chroot --userspec="$U" "$R" "$@"')
-    return subprocess.run(SUDO + ["unshare", "--mount", "--pid", "--fork", "--net", "--propagation", "private", "sh", "-c", sh, "sh", RAIZ, "%d:%d" % (uid, gid),
+    return subprocess.run(SUDO + (["setarch", "i686"] if ARCH == "i686" else []) + ["unshare", "--mount", "--pid", "--fork", "--net", "--propagation", "private", "sh", "-c", sh, "sh", RAIZ, "%d:%d" % (uid, gid),
                                   "/usr/bin/env", "-i", "PATH=/usr/bin:/usr/sbin"] + cmd).returncode
 
 
@@ -185,7 +192,7 @@ def prepara_raiz(deps):
     hay = json.load(open(marca)) if os.path.isfile(marca) else {}
     faltan = [d for d in BASE + deps if re.split("[<>]", d)[0] not in hay]
     if not hay:
-        di("armando raiz/ para compilar (la primera vez baja unos 200 MB)")
+        di("armando " + os.path.basename(RAIZ) + "/ para compilar (la primera vez baja unos 200 MB)")
     if faltan or not hay:
         cpkgs("-Sy", *faltan)
 
@@ -250,6 +257,10 @@ def empaca(x, pkg):
 
 def compila(n, fuerza):
     x = receta(n)
+    if not x["toca"]:
+        if fuerza:
+            muere("%s no se compila para %s (revisa arch=() en su receta)" % (n, ARCH))
+        return False
     marca, hu = os.path.join(SALIDA, n + ".json"), huella(x["dir"])
     if os.path.isfile(marca) and not fuerza:
         v = json.load(open(marca))
@@ -335,7 +346,7 @@ def gh(*a, **k):
     return subprocess.run(["gh"] + list(a) + ["-R", C["GITHUB"]], capture_output=True, text=True, **k)
 
 
-def en_github():
+def en_github(ind=None):
     """(indice publicado, nombres de archivo que hay). Sin release todavia: ({}, None)"""
     if not shutil.which("gh"):
         muere("falta gh (sudo pacman -S github-cli, y luego gh auth login)")
@@ -345,13 +356,14 @@ def en_github():
             return {}, None
         muere("GitHub: " + (r.stderr.strip() or "no contesto"))
     hay = [a["name"] for a in json.loads(r.stdout)["assets"]]
-    if "repo.cpkrepo" not in hay:
+    ind = ind or INDICE[ARCH]
+    if ind not in hay:
         return {}, hay
     os.makedirs(TMP, exist_ok=True)
-    r = gh("release", "download", TAG, "-p", "repo.cpkrepo", "-D", TMP, "--clobber")
+    r = gh("release", "download", TAG, "-p", ind, "-D", TMP, "--clobber")
     if r.returncode:
         muere("GitHub: " + r.stderr.strip())
-    return abre(open(os.path.join(TMP, "repo.cpkrepo"), "rb").read()), hay
+    return abre(open(os.path.join(TMP, ind), "rb").read()), hay
 
 
 def quitados():
@@ -362,6 +374,9 @@ def quitados():
 def nuevo_indice(viejo):
     paq = {n: p for n, p in viejo.get("paquetes", {}).items() if n not in quitados()}
     subir = []
+    if ARCH == "i686":                              # los que no dependen de la arquitectura, tal cual los publico el de 64
+        paq = {n: p for n, p in paq.items() if p["architecture"] == ARCH}
+        paq.update({n: p for n, p in en_github(INDICE["x86_64"])[0].get("paquetes", {}).items() if p["architecture"] == "noarch"})
     for n in todas():
         m = os.path.join(SALIDA, n + ".json")
         if n in quitados() or not os.path.isfile(m):
@@ -397,7 +412,7 @@ def publicar():
         print("  - " + n)
     serie = max(int(time.time()), viejo.get("serie", 0) + 1)
     datos = json.dumps({"nombre": C["NOMBRE"], "serie": serie, "paquetes": paq}, sort_keys=True, ensure_ascii=False).encode()
-    f = os.path.join(SALIDA, "repo.cpkrepo")
+    f = os.path.join(SALIDA, INDICE[ARCH])
     b = firma(datos)
     abre(b)                                         # que la llave publica del repo sea la pareja de la privada
     with open(f, "wb") as o:
@@ -419,7 +434,7 @@ def publicar():
         muere("GitHub: " + r.stderr.strip())
     vivos = {archivo_de(p) for p in list(paq.values()) + list(viejo.get("paquetes", {}).values())}     # la version anterior se queda un rato
     for a in hay:
-        if a.endswith(".cpk") and a not in vivos:
+        if a.endswith(".%s.cpk" % ARCH) and a not in vivos:      # nunca tocar los de la otra arquitectura
             gh("release", "delete-asset", TAG, a, "-y")
     di("publicado: %d paquetes, serie %d" % (len(paq), serie))
 
@@ -431,7 +446,7 @@ pkgrel=1                        # sube este si cambias la receta y no la version
 pkgdesc="Que hace, en una linea"
 url=""
 license=(GPL-2.0-or-later)
-arch=(x86_64)                   # any si son puros scripts
+arch=(x86_64 i686)              # any si son puros scripts
 depends=()                      # paquetes de Void o de CarlOS que necesita para correr
 makedepends=()                  # los que necesita solo para compilarse (libX11-devel, SDL2-devel...)
 source=()                       # https://... ; lo que pongas en esta carpeta esta en $startdir
@@ -465,6 +480,8 @@ def main(a):
     elif op == "compilar":
         hizo = [n for n in (r or todas()) if compila(n, bool(r))]
         di("%d compilados. Sigue: ./crepo publicar" % len(hizo) if hizo else "todo estaba al dia")
+    elif op == "raiz":
+        prepara_raiz(r)
     elif op == "publicar":
         publicar()
     elif op == "quitar" and len(r) == 1:

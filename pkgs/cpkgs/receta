@@ -1,6 +1,6 @@
 # cpkgs dentro del sistema
 pkgname=cpkgs
-pkgver=0.3
+pkgver=0.4
 pkgrel=1
 pkgdesc="Gestor de paquetes de CarlOS (repo propio, externos firmados y Void)"
 arch=(any)

@@ -18,12 +18,13 @@ Repo propio [carlos] + repos externos firmados (.cpk) + puente al repo de Void L
   --config ARCHIVO   otro cpkgs.conf       --cache DIR   otra carpeta de descargas
   -p / --print       solo decir que haria
 """
-import base64, fcntl, fnmatch, hashlib, http.client, json, os, plistlib, re, shlex, shutil
+import base64, fcntl, fnmatch, hashlib, http.client, json, os, plistlib, re, shlex, shutil, struct
 import subprocess, sys, tarfile, tempfile, urllib.request, urllib.error
 from contextlib import contextmanager
 from xml.parsers.expat import ExpatError
 
-ARCH = "x86_64"
+# i686 en CarlOS 32. Lo dice el python que corre esto, no el kernel: un sistema de 32 puede correr sobre un kernel de 64
+ARCH = os.environ.get("CPKGS_ARCH") or ("i686" if struct.calcsize("P") == 4 else "x86_64")
 
 
 class Err(Exception):
@@ -184,6 +185,9 @@ class Cpkgs:
     def __init__(self, root, config, cache):
         self.root = os.path.realpath(root)
         self.var = inroot(self.root, "var/lib/cpkgs", True)
+        marca = os.path.join(self.var, "arch")          # para no mezclar 32 y 64 bits en la misma raiz
+        if os.path.isfile(marca) and open(marca).read().strip() != ARCH:
+            raise Err(f"{self.root} es de {open(marca).read().strip()} y pediste {ARCH}")
         self.cache = cache or inroot(self.root, "var/cache/cpkgs", True)
         self.config = config
         self.repos, self.virtual = [], {}
@@ -290,7 +294,7 @@ class Cpkgs:
         vieja = self._load(fser, 0)
         for u in self.direcciones(name, url):
             try:
-                self.fetch(f"{u}/repo.cpkrepo", raw, 2, 90)      # el plan gratis de Render tarda ~1 min en despertar
+                self.fetch(f"{u}/repo{'' if ARCH == 'x86_64' else '-' + ARCH}.cpkrepo", raw, 2, 90)      # el plan gratis de Render tarda ~1 min en despertar
                 with open(raw, "rb") as f:
                     cab, _, cuerpo = f.read().partition(b"\n")
                 if not cab.startswith(b"CPKREPO1 "):
@@ -304,6 +308,8 @@ class Cpkgs:
                 for n, p in d["paquetes"].items():
                     if split_pkgver(p["pkgver"])[0] != n or len(p["filename-sha256"]) != 64:
                         raise Err(f"paquete mal hecho en el indice: {n}")
+                    if p["architecture"] not in ("noarch", ARCH):
+                        raise Err(f"{n} es de {p['architecture']} y este sistema es {ARCH}")
                 self._save(fser, d["serie"])
                 return d["paquetes"]
             except (Err, ValueError, KeyError, TypeError) as e:
@@ -370,6 +376,8 @@ class Cpkgs:
             self._save(out, idx)
             msg(f"{name}: {len(idx)} paquetes")
         self._index, self.fresco = None, True
+        with open(os.path.join(self.var, "arch"), "w") as f:
+            f.write(ARCH + "\n")
 
     @property
     def index(self):

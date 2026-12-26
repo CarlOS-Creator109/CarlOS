@@ -3,11 +3,11 @@ pkgname=linux-carlos
 pkgver=0
 pkgrel=1
 pkgdesc="Kernel Linux de CarlOS (compilado en la Dell)"
-arch=(x86_64)
+arch=(x86_64 i686)
 license=(GPL-2.0-only)
 depends=(kmod)
 options=(!strip !debug)
-_k="$startdir/../../kernel"
+_k="$startdir/../../${CARLOS_KD:-kernel}"      # kernel/32 en CarlOS 32
 
 _kver() { tar -tzf "$_k/modules.tar.gz" | sed -n 's|^usr/lib/modules/\([^/]*\)/$|\1|p' | head -1; }
 

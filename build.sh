@@ -3,8 +3,8 @@
 # build.sh - arma CarlOS en la VAIO (la Dell solo compila el kernel)
 #
 #   ./build.sh deps        instala lo necesario en la Vaio (pacman)
-#   ./build.sh sysroot     arma build/sysroot con Xfce (cpkgs, pide sudo)
-#                          DESKTOP=xfce ./build.sh sysroot   -> Xfce en vez de LXDE (el normal es LXDE)
+#   ./build.sh sysroot     arma build/sysroot con CWM (cpkgs, pide sudo)
+#                          DESKTOP=lxde (o xfce) ./build.sh sysroot   -> otro escritorio (el normal es CWM)
 #   ./build.sh add P...    instala paquetes en el sysroot ya hecho (ej: add mpv netsurf)
 #   ./build.sh pkgs        compila los paquetes de CarlOS -> build/repo (repo [carlos])
 #   ./build.sh sfs         instala los paquetes [carlos] en el sysroot y crea build/carlos.sfs
@@ -21,13 +21,23 @@
 # Kernel: kernel/bzImage + kernel/modules.tar.gz (de kernel/dell-build.sh).
 # Si no hay, usa /boot/vmlinuz-linux y los modulos de Arch de la Vaio para probar ya.
 #   KERNEL=/ruta/bzImage ./build.sh run
+#
+# CarlOS 32 (procesadores i686): lo mismo con BITS=32 delante. Todo va aparte, en build32/ y kernel/32/:
+#   BITS=32 ./kernel/dell-build.sh && BITS=32 ./build.sh sysroot && BITS=32 ./build.sh all && BITS=32 ./build.sh run-iso
 set -e
 cd "$(dirname "$0")"
-B=build
+BITS=${BITS:-64}
+case "$BITS" in
+    64) B=build;   KD=kernel;    ARCH=x86_64 ;;
+    32) B=build32; KD=kernel/32; ARCH=i686 ;;
+    *) echo "BITS debe ser 64 o 32" >&2; exit 1 ;;
+esac
+export CARLOS_B=$B CARLOS_KD=$KD CPKGS_ARCH=$ARCH
+R32=hub/raiz32                          # mini sistema de 32 bits: de ahi salen gcc y busybox
 STAGE=$B/rootfs
 S=$B/sysroot
 SUDO=${SUDO-sudo}; [ "$(id -u)" = 0 ] && SUDO=""
-CPKGS="python3 -I $PWD/cpkgs/cpkgs"
+CPKGS="env CPKGS_ARCH=$ARCH python3 -I $PWD/cpkgs/cpkgs"
 # paquetes de la base (nombres de Void)
 BASE_PKGS="base-files runit bash coreutils util-linux eudev dbus dhcpcd iproute2 nano less which file
     grep sed gawk tar gzip findutils procps-ng shadow sudo kmod kbd glibc-locales ncurses
@@ -36,9 +46,13 @@ BASE_PKGS="base-files runit bash coreutils util-linux eudev dbus dhcpcd iproute2
     setxkbmap xkeyboard-config dejavu-fonts-ttf xterm xrandr
     grub grub-x86_64-efi efibootmgr dosfstools e2fsprogs dialog
     python3 python3-pip zstd openssl ca-certificates iputils wget curl mpv netsurf"
+if [ "$BITS" = 32 ]; then               # GRUB para los dos UEFI, y sin firmware que solo usan equipos modernos
+    BASE_PKGS="$BASE_PKGS grub-i386-efi"
+    for p in linux-firmware-nvidia sof-firmware; do BASE_PKGS=${BASE_PKGS/$p/}; done
+fi
 QMEM=${QMEM:-4096}
 QCPUS=${QCPUS:-2}                       # nucleos de la VM (el Turion II tiene 2)
-QDISK=${QDISK:-build/disco.img}         # disco virtual para probar cinstall
+QDISK=${QDISK:-$B/disco.img}         # disco virtual para probar cinstall
 QDISK_GB=${QDISK_GB:-24}
 QAUDIO=${QAUDIO:-pipewire}              # pipewire | pa | alsa | none
 CARLOS_LANG=${CARLOS_LANG:-es_MX.UTF-8} # idioma del live
@@ -51,7 +65,8 @@ die() { echo "build.sh: $*" >&2; exit 1; }
 # ------------------------------------------------------------ kernel y modulos
 kernel_detect() {        # deja K (ruta del kernel) y V (version)
     if [ -n "$KERNEL" ]; then K=$KERNEL
-    elif [ -f kernel/bzImage ]; then K=kernel/bzImage
+    elif [ -f $KD/bzImage ]; then K=$KD/bzImage
+    elif [ "$BITS" = 32 ]; then die "falta el kernel de 32: BITS=32 ./kernel/dell-build.sh"
     elif [ -f /boot/vmlinuz-linux ]; then
         K=/boot/vmlinuz-linux
         echo "AVISO: usando el kernel de Arch (/boot/vmlinuz-linux); aun no hay kernel/bzImage" >&2
@@ -61,10 +76,10 @@ kernel_detect() {        # deja K (ruta del kernel) y V (version)
 }
 
 modules_root() {         # deja MR: carpeta tal que $MR/lib/modules/$V existe
-    if [ "$K" = kernel/bzImage ] && [ -f kernel/modules.tar.gz ]; then
-        if [ ! -d "$B/kmods/usr/lib/modules/$V" ] || [ kernel/modules.tar.gz -nt "$B/kmods" ]; then
+    if [ "$K" = $KD/bzImage ] && [ -f $KD/modules.tar.gz ]; then
+        if [ ! -d "$B/kmods/usr/lib/modules/$V" ] || [ $KD/modules.tar.gz -nt "$B/kmods" ]; then
             rm -rf "$B/kmods"; mkdir -p "$B/kmods"
-            tar xzf kernel/modules.tar.gz -C "$B/kmods"
+            tar xzf $KD/modules.tar.gz -C "$B/kmods"
         fi
         MR=$B/kmods/usr
     else
@@ -85,10 +100,15 @@ check_static() {
     fi
 }
 
+raiz32() {               # la arma crepo; la primera vez baja unos 200 MB
+    [ -x $R32/usr/bin/gcc ] && ls $R32/usr/bin/busybox.static >/dev/null 2>&1 || BITS=32 ./hub/crepo raiz busybox-static
+}
+
 compile_cinfo() {
     mkdir -p $B
     if [ ! -f $B/cinfo ] || [ src/cinfo.c -nt $B/cinfo ]; then
         echo "== compilando cinfo (estatico) =="
+        [ "$BITS" = 64 ] || { raiz32; local PATH="$PWD/pkgs/32:$PATH"; }
         gcc -O2 -Wall -Wno-format-truncation -Wno-parentheses -Wno-stringop-truncation -static -o $B/cinfo src/cinfo.c
         strip $B/cinfo 2>/dev/null || true
     fi
@@ -123,6 +143,7 @@ copy_early_modules() {
 
 cmd_initrd() {
     command -v cpio >/dev/null || die "falta cpio (./build.sh deps)"
+    [ "$BITS" = 64 ] || { raiz32; BUSYBOX=${BUSYBOX:-$R32/usr/bin/busybox.static}; }
     BB=${BUSYBOX:-$(command -v busybox || true)}
     [ -n "$BB" ] || die "falta busybox (./build.sh deps)"
     check_static "$BB"
@@ -150,14 +171,19 @@ cpk() {   # cpkgs trabajando sobre el sysroot (las descargas quedan en build/cac
 cmd_sysroot() {
     command -v zstd >/dev/null || die "falta zstd (./build.sh deps)"
     [ ! -d $S/var/lib/pacman ] || die "build/sysroot es el viejo de Arch: sudo rm -rf --one-file-system $S"
-    DESKTOP=${DESKTOP:-lxde}
-    if [ -f $S/.carlos-desktop ] && [ "$(cat $S/.carlos-desktop)" != "$DESKTOP" ]; then
+    DESKTOP=${DESKTOP:-cwm}
+    # CWM es LXDE + carlos-cwm: un sysroot de LXDE se convierte solo, sin borrarlo
+    if [ "$DESKTOP" = cwm ] && [ "$(cat $S/.carlos-desktop 2>/dev/null)" = lxde ]; then
+        echo "== el sysroot era de LXDE: le agrego CWM =="
+    elif [ -f $S/.carlos-desktop ] && [ "$(cat $S/.carlos-desktop)" != "$DESKTOP" ]; then
         die "build/sysroot ya es de $(cat $S/.carlos-desktop); para cambiar a $DESKTOP: sudo umount -R $S 2>/dev/null; sudo rm -rf --one-file-system $S"
     fi
     case "$DESKTOP" in
         xfce) DPKGS="xfce4" ;;
         lxde) DPKGS="lxde" ;;
-        *) die "DESKTOP debe ser xfce o lxde" ;;
+        cwm)  DPKGS="lxde mousepad carlos-cwm"      # carlos-cwm sale del repo extra; de LXDE se usan los programas, y queda de respaldo
+              [ -f cpkgs/keys/extra.pem ] || die "falta cpkgs/keys/extra.pem (tu llave publica): cd hub && ./crepo llave" ;;
+        *) die "DESKTOP debe ser cwm, lxde o xfce" ;;
     esac
     $SUDO mkdir -p $S
     echo "== cpkgs -> $S ($DESKTOP), baja ~900 MB la primera vez =="
@@ -169,6 +195,7 @@ cmd_sysroot() {
 }
 
 cmd_pkgs() {
+    [ "$BITS" = 64 ] || raiz32
     bash pkgs/build-repo.sh
 }
 
@@ -281,14 +308,15 @@ cmd_release() {
     cmd_initrd; cmd_sfs; cmd_iso
     kernel_detect
     R=$B/release/carlos-$VER
+    [ "$BITS" = 64 ] || R=$R-i686
     rm -rf "$R"; mkdir -p "$R"
 
-    ln -f $B/carlos.iso "$R/carlos-$VER-x86_64.iso" 2>/dev/null || cp $B/carlos.iso "$R/carlos-$VER-x86_64.iso"
+    ln -f $B/carlos.iso "$R/carlos-$VER-$ARCH.iso" 2>/dev/null || cp $B/carlos.iso "$R/carlos-$VER-$ARCH.iso"
 
     # kernel: binario + modulos + config exacta (+ codigo fuente si lo tienes)
-    if [ "$K" = kernel/bzImage ]; then
-        tar czf "$R/linux-carlos-$V.tar.gz" -C kernel bzImage modules.tar.gz
-        [ -f kernel/config ] && cp kernel/config "$R/config-$V" \
+    if [ "$K" = $KD/bzImage ]; then
+        tar czf "$R/linux-carlos-$V.tar.gz" -C $KD bzImage modules.tar.gz
+        [ -f $KD/config ] && cp $KD/config "$R/config-$V" \
             || echo "AVISO: falta kernel/config (scp linuxdell@...:carlos-kernel/linux-X/.config kernel/config)"
         cp kernel/carlos.fragment "$R/"
         KSRC=$(ls kernel/linux-*.tar.xz 2>/dev/null | head -1)
@@ -320,7 +348,7 @@ cmd_release() {
         echo "Escritorio: $(cat $S/etc/carlos/desktop 2>/dev/null || echo xfce)"
         echo
         echo "## Probar"
-        echo "Graba \`carlos-$VER-x86_64.iso\` en una USB (\`sudo dd if=carlos-$VER-x86_64.iso of=/dev/sdX bs=4M status=progress\`)"
+        echo "Graba \`carlos-$VER-$ARCH.iso\` en una USB (\`sudo dd if=carlos-$VER-$ARCH.iso of=/dev/sdX bs=4M status=progress\`)"
         echo "o usala en QEMU / VirtualBox. Usuario del live: \`carlos\` (sin contrasena)."
         echo
         echo "## Instalar"
@@ -386,6 +414,10 @@ cmd_iso() {
     mkdir -p $B/iso/boot/grub $B/iso/carlos
     cp iso/boot/grub/grub.cfg $B/iso/boot/grub/
     cp -r pkgs/carlos-instalador/files/usr/share/carlos/grub $B/iso/boot/grub/carlos   # tema: fondo de Cain
+    if [ "$BITS" = 32 ]; then           # el aspecto de CarlOS 32 va encima (files32/)
+        cp -r pkgs/carlos-instalador/files32/usr/share/carlos/grub/. $B/iso/boot/grub/carlos/
+        sed -i 's/^menuentry "CarlOS (/menuentry "CarlOS 32 (/' $B/iso/boot/grub/grub.cfg
+    fi
     cp "$K" $B/iso/boot/bzImage
     cp $B/initrd.gz $B/iso/boot/initrd.gz
     if [ -f $B/carlos.sfs ]; then

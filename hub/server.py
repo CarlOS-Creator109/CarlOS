@@ -7,7 +7,7 @@
 Cada .cpk se trae de GitHub y se pasa a cpkgs conforme llega: no se guarda nada en Render. Tampoco conoce la llave privada;
 si alguien se metiera aqui no podria cambiar un paquete, porque cpkgs revisa tu firma.
 
-  /repo.cpkrepo         indice firmado (lo que pide cpkgs -Sy)
+  /repo.cpkrepo         indice firmado (lo que pide cpkgs -Sy); /repo-i686.cpkrepo es el de CarlOS 32
   /NOMBRE-VER_REL.cpk   el paquete, traido de GitHub; solo los que estan en el indice
   /llave.pem            llave publica
   /                     la lista, para verla en el navegador
@@ -47,7 +47,8 @@ LLAVE, CAIN = lee("llave-publica.pem"), base64.b64encode(lee("cain.png")).decode
 
 
 class Indice:
-    def __init__(self):
+    def __init__(self, nombre):
+        self.nombre = nombre
         self.candado, self.bytes, self.info, self.archivos, self.hora, self.error = threading.Lock(), b"", {}, {}, 0.0, ""
 
     def dame(self):
@@ -55,7 +56,7 @@ class Indice:
             if time.time() - self.hora > TTL:
                 self.hora = time.time()             # si GitHub falla no insistir en cada visita: se sirve lo ultimo bueno
                 try:
-                    r = urllib.request.Request(ORIGEN + "/repo.cpkrepo", headers={"User-Agent": "carlos-paquetes"})
+                    r = urllib.request.Request(ORIGEN + "/" + self.nombre, headers={"User-Agent": "carlos-paquetes"})
                     with urllib.request.urlopen(r, timeout=20) as f:
                         b = f.read(MAXIMO + 1)
                     cab, _, cuerpo = b.partition(b"\n")
@@ -66,11 +67,11 @@ class Indice:
                     self.bytes, self.info, self.archivos, self.error = b, d, arch, ""
                 except Exception as e:              # noqa: BLE001
                     self.error = "%s: %s" % (type(e).__name__, e)
-                    print("indice:", self.error, flush=True)
+                    print(self.nombre + ":", self.error, flush=True)
             return self
 
 
-IDX = Indice()
+IDX, IDX32 = Indice("repo.cpkrepo"), Indice("repo-i686.cpkrepo")
 
 PAGINA = """<!doctype html><html lang=es><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Paquetes de CarlOS</title><link rel=icon href="data:image/png;base64,%(cain)s"><style>
@@ -90,13 +91,15 @@ espejo %(nombre)s %(origen)s</pre><p>y guarda <a href=/llave.pem>la llave públi
 <script>q.oninput=()=>{const t=q.value.toLowerCase();document.querySelectorAll('article').forEach(a=>a.hidden=!a.textContent.toLowerCase().includes(t))}</script></html>"""
 
 
-def pagina(i, url):
+def pagina(i, i32, url):
+    con32 = i32.info.get("paquetes", {})
     e, filas = html.escape, []
-    for n, p in sorted(i.info.get("paquetes", {}).items()):
+    for n, p in sorted({**con32, **i.info.get("paquetes", {})}.items()):
         v = p["pkgver"][len(n) + 1:]
         lic = " · " + e(p["license"]) if p.get("license") else ""
-        filas.append("<article><b>%s</b> %s<p>%s</p><p class=g><code>sudo cpkgs -S %s</code> · %.1f MB%s</p></article>"
-                     % (e(n), e(v), e(p.get("short_desc", "")), e(n), p.get("filename-size", 0) / 1e6, lic))
+        filas.append("<article><b>%s</b> %s<p>%s</p><p class=g><code>sudo cpkgs -S %s</code> · %.1f MB%s%s</p></article>"
+                     % (e(n), e(v), e(p.get("short_desc", "")), e(n), p.get("filename-size", 0) / 1e6, lic,
+                        "" if n not in con32 else " · 32 bits" if n not in i.info.get("paquetes", {}) else " · 64 y 32 bits"))
     err = "<p><b>GitHub no contestó bien:</b> %s</p>" % e(i.error) if i.error else ""
     return (PAGINA % dict(cain=CAIN, nombre=e(i.info.get("nombre", "extra")), n=len(filas), error=err, url=e(url), origen=e(ORIGEN),
                           filas="".join(filas) or "<p class=g>Todavía no hay paquetes publicados.</p>")).encode()
@@ -154,8 +157,8 @@ class H(BaseHTTPRequestHandler):
             return self.manda(200, b"ok\n")
         if r == "/llave.pem":
             return self.manda(200 if LLAVE else 404, LLAVE or b"falta llave-publica.pem\n", "application/x-pem-file")
-        i = IDX.dame()
-        if r == "/repo.cpkrepo":
+        i = IDX32.dame() if r == "/repo-i686.cpkrepo" or r.endswith(".i686.cpk") else IDX.dame()
+        if r in ("/repo.cpkrepo", "/repo-i686.cpkrepo"):
             if not i.bytes:
                 return self.manda(503, ("no pude leer GitHub: %s\n" % i.error).encode())
             return self.manda(200, i.bytes, "application/octet-stream")
@@ -163,7 +166,7 @@ class H(BaseHTTPRequestHandler):
             return self.paquete(r[1:], i.info["paquetes"][i.archivos[r[1:]]])
         if r == "/":
             prot = self.headers.get("X-Forwarded-Proto", "http").split(",")[0]
-            return self.manda(200, pagina(i, "%s://%s" % (prot, self.headers.get("Host", "TU-SERVIDOR"))), "text/html; charset=utf-8")
+            return self.manda(200, pagina(i, IDX32.dame(), "%s://%s" % (prot, self.headers.get("Host", "TU-SERVIDOR"))), "text/html; charset=utf-8")
         self.manda(404, "eso no está en el repo\n".encode())
 
     do_HEAD = do_GET

@@ -9,3 +9,5 @@ kernel/bzImage
 kernel/modules.tar.gz
 # codigo del kernel para el release (pesado)
 kernel/linux-*.tar.xz
+build32/
+kernel/32/

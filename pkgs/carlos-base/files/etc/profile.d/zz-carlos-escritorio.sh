@@ -10,13 +10,15 @@ if [ "$(tty)" = /dev/tty1 ] && [ -z "$DISPLAY" ] \
     touch "$CX"                    # si X falla, no lo reintenta en bucle
     case "$(cat /etc/carlos/desktop 2>/dev/null)" in
         xfce) SES=/usr/bin/xfce4-session ;;
-        cwm)  SES=/usr/bin/cwm-session ;;          # paquete carlos-cwm del repo extra
+        cwm)  SES=/usr/lib/carlos/sesion-cwm ;;    # el normal; CWM es el paquete carlos-cwm del repo extra
         *)    SES=/usr/bin/startlxde ;;
     esac
+    [ "$SES" != /usr/lib/carlos/sesion-cwm ] || [ -x /usr/bin/cwm-session ] || SES=/usr/bin/startlxde
     [ -x "$SES" ] || SES=/usr/bin/startlxde      # si lo desinstalaste, que no te quedes sin escritorio
     startx /usr/bin/dbus-run-session "$SES" -- vt1 -keeptty > /tmp/escritorio.log 2>&1
     echo
     echo "El escritorio se cerro. Logs: /tmp/escritorio.log y /var/log/Xorg.0.log"
+    grep -qw sse2 /proc/cpuinfo || echo "Este procesador no tiene SSE2 (Pentium III o anterior): Xorg no puede correr aqui, solo la terminal."
     echo "Para volver a entrar: startx /usr/bin/dbus-run-session $SES"
     echo "Para apagar: apagar   |   reiniciar: reiniciar   |   root: sudo -i"
 fi

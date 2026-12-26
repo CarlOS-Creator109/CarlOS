@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# CWM como escritorio de CarlOS. CWM no lee /etc/xdg/autostart, asi que aqui va lo que CarlOS necesita al entrar.
+command -v carlos-sonido >/dev/null && carlos-sonido &
+
+C=${XDG_CONFIG_HOME:-$HOME/.config}/cwm
+if [ ! -e "$C/menu" ]; then              # el menu de fabrica; si lo cambias ya no se toca
+    mkdir -p "$C"
+    {
+        pon() { command -v "$3" >/dev/null && printf '%s|%s\n' "$1" "$2"; }
+        # solo en el live esta este icono en el escritorio
+        if [ -f "$HOME/Desktop/carlos-instalador.desktop" ]; then
+            pon "Instalar CarlOS" "sudo cinstall-gui" cinstall-gui && echo -
+        fi
+        pon "Terminal" "lxterminal" lxterminal
+        pon "Archivos" "pcmanfm" pcmanfm
+        pon "Internet" "netsurf-gtk3" netsurf-gtk3
+        pon "Editor" "mousepad" mousepad
+        echo -
+        pon "Red y Wi-Fi" "lxterminal -e nmtui" nmtui
+        pon "Sonido" "pavucontrol" pavucontrol
+        pon "Información del sistema" "lxterminal -e sh -c 'cinfo; read x'" cinfo
+    } > "$C/menu"
+fi
+exec cwm-session

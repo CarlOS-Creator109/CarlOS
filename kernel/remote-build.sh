@@ -9,6 +9,7 @@
 #                            No depende de la config de ninguna distro.
 #                debian    config de Debian 13 (kernel/debian-config-*) + carlos.fragment
 #                defconfig kernel casi minimo + carlos.fragment (solo hardware comun)
+#   BITS         32 = kernel i686 para CarlOS 32, en su propia carpeta (linux-KVER-32); por defecto 64
 #   ONLY_CONFIG  1 = arma y revisa .config y se detiene (no compila)
 # Espera en ~/carlos-kernel: carlos.fragment y base-debian.config (los copia dell-build.sh).
 # Deja: linux-KVER/arch/x86/boot/bzImage  y  ~/carlos-kernel/modules.tar.gz
@@ -22,7 +23,12 @@ set -e
 BASE=${BASE:-allmod}
 W=$HOME/carlos-kernel
 cd "$W"
-SRC=linux-$KVER
+SRC=linux-$KVER; TAR=$SRC; MODS=modules.tar.gz; MR=modroot
+if [ "$BITS" = 32 ]; then
+    export ARCH=i386
+    SRC=linux-$KVER-32; MODS=modules32.tar.gz; MR=modroot32
+    [ "$BASE" != debian ] || { echo "la config de Debian es de 64 bits: usa BASE=allmod o BASE=defconfig"; exit 1; }
+fi
 
 # una carpeta sin Makefile no es un arbol de fuentes (vacia, a medias, o solo con resultados
 # viejos): no se borra, se aparta con otro nombre y se vuelve a extraer el tarball
@@ -34,17 +40,18 @@ fi
 if [ ! -d "$SRC" ]; then
     # usa un tarball que ya tengas (en ~/carlos-kernel o en ~); si no, lo baja
     T=""
-    for c in "$W/$SRC.tar.xz" "$HOME/$SRC.tar.xz"; do [ -f "$c" ] && T=$c && break; done
+    for c in "$W/$TAR.tar.xz" "$HOME/$TAR.tar.xz"; do [ -f "$c" ] && T=$c && break; done
     if [ -z "$T" ]; then
         MAJOR=${KVER%%.*}
-        URL=https://cdn.kernel.org/pub/linux/kernel/v$MAJOR.x/linux-$KVER.tar.xz
+        URL=https://cdn.kernel.org/pub/linux/kernel/v$MAJOR.x/$TAR.tar.xz
         echo "== bajando $URL =="
-        curl -fL -o "$W/$SRC.tar.xz" "$URL"
-        T=$W/$SRC.tar.xz
+        curl -fL -o "$W/$TAR.tar.xz" "$URL"
+        T=$W/$TAR.tar.xz
     fi
     echo "== usando $T =="
     xz -t "$T" || { echo "el tarball esta incompleto o danado: borralo y vuelve a bajarlo"; exit 1; }
-    tar xf "$T"
+    if [ "$BITS" = 32 ]; then mkdir "$SRC.tmp" && tar xf "$T" -C "$SRC.tmp" --strip-components=1 && mv "$SRC.tmp" "$SRC"
+    else tar xf "$T"; fi
 fi
 
 # Apaga depuracion, sanitizers, autotests y firma de modulos. Se itera porque algunas opciones
@@ -108,6 +115,14 @@ if [ ! -f .config ] || [ ! -f "$STAMP" ] || [ "$W/carlos.fragment" -nt .config ]
     *) echo "BASE debe ser allmod, debian o defconfig (recibi: $BASE)"; exit 1 ;;
     esac
     scripts/kconfig/merge_config.sh -m .config "$W/carlos.fragment"
+    # 32 bits: hasta ~3.5 GB de RAM y sin PAE, que algunos Pentium M no tienen. Los discos IDE y SATA de esa epoca van
+    # integrados: si fueran modulos, el live no encontraria su propio CD/disco para poder cargarlos.
+    if [ "$BITS" = 32 ]; then
+        scripts/config -d 64BIT -e M686 -e SMP -d NOHIGHMEM -e HIGHMEM4G -d X86_PAE -e X86_GENERIC --set-str LOCALVERSION "-carlos32"
+        for s in PATA_VIA PATA_SIS PATA_ALI PATA_AMD PATA_ATIIXP PATA_SERVERWORKS PATA_JMICRON PATA_CMD64X PATA_SIL680 PATA_OLDPIIX \
+                 PATA_MPIIX PATA_HPT366 PATA_HPT37X PATA_IT821X PATA_PDC2027X PATA_PDC_OLD PATA_SCH PATA_CS5536 \
+                 SATA_VIA SATA_SIS SATA_NV SATA_SIL SATA_SIL24 SATA_ULI SATA_SVW SATA_PROMISE; do scripts/config -e $s; done
+    fi
     make olddefconfig
     rm -f .carlos-base-*; touch "$STAMP"
 fi
@@ -129,6 +144,10 @@ for s in BINFMT_SCRIPT BINFMT_ELF DEVTMPFS DEVTMPFS_MOUNT TMPFS BLK_DEV_INITRD R
          VFAT_FS DRM DRM_SIMPLEDRM FB FRAMEBUFFER_CONSOLE VIRTIO_BLK VIRTIO_PCI VIRTIO_NET E1000 R8169; do
     grep -qE "^CONFIG_$s=y" .config || { echo "MAL: CONFIG_$s deberia ser =y: $(grep -E "^(# )?CONFIG_$s[ =]" .config || echo 'no existe')"; MAL=1; }
 done
+if [ "$BITS" = 32 ]; then
+    for s in X86_32 M686 HIGHMEM4G PATA_VIA PATA_SIS SATA_SIL; do grep -q "^CONFIG_$s=y" .config || { echo "MAL: CONFIG_$s deberia ser =y"; MAL=1; }; done
+    ! grep -qE "^CONFIG_(64BIT|X86_PAE)=y" .config || { echo "MAL: quedo de 64 bits o con PAE"; MAL=1; }
+fi
 if [ "$MAL" = 1 ]; then
     echo "== la config no sirve para el live: corrige carlos.fragment (o la base) y repite =="
     exit 1
@@ -141,7 +160,7 @@ echo "== compilando kernel + modulos con -j$JOBS =="
 make -j"$JOBS" bzImage modules
 
 echo "== empaquetando modulos =="
-rm -rf "$W/modroot"
-make -s modules_install INSTALL_MOD_PATH="$W/modroot/usr" INSTALL_MOD_STRIP=1
-tar czf "$W/modules.tar.gz" -C "$W/modroot" usr
-ls -lh arch/x86/boot/bzImage "$W/modules.tar.gz"
+rm -rf "$W/$MR"
+make -s modules_install INSTALL_MOD_PATH="$W/$MR/usr" INSTALL_MOD_STRIP=1
+tar czf "$W/$MODS" -C "$W/$MR" usr
+ls -lh arch/x86/boot/bzImage "$W/$MODS"

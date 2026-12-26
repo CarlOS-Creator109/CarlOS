@@ -1,6 +1,6 @@
 # CarlOS
 
-Kernel Linux propio + `cinit` (BusyBox) con Cain + paquetes de Void Linux (con `cpkgs`) y LXDE (o Xfce).
+Kernel Linux propio + `cinit` (BusyBox) con Cain + paquetes de Void Linux (con `cpkgs`) y CWM, su propio gestor de ventanas (o LXDE, o Xfce).
 
 - **Vaio**: arma todo (initramfs, sistema, ISO, QEMU).
 - **Dell**: solo compila el kernel (`kernel/dell-build.sh`): trae `kernel/bzImage` y `kernel/modules.tar.gz`.
@@ -23,7 +23,7 @@ Ademas de `[carlos]` y Void, `cpkgs` lee repos externos firmados. El de CarlOS s
 [hub/](hub/README.md): GitHub guarda los paquetes, Render da la direccion y tu llave los firma.
 
     sudo cpkgs -Sy carlos-cwm                      # el gestor de ventanas propio
-    echo cwm | sudo tee /etc/carlos/desktop        # y que sea el escritorio al entrar (lxde para regresar)
+    echo lxde | sudo tee /etc/carlos/desktop       # entrar a LXDE en vez de CWM (cwm para regresar)
 
 ## Arranque
 
@@ -42,8 +42,8 @@ Opciones del kernel: `carlos.shell` (quedarse en BusyBox), `carlos.text` (sin es
 ## Uso (en la Vaio)
 
     ./build.sh deps                 # una vez
-    ./build.sh sysroot              # una vez: cpkgs baja la base y LXDE (~600 MB, pide sudo)
-    DESKTOP=xfce ./build.sh sysroot # ...o con Xfce (el normal es LXDE)
+    ./build.sh sysroot              # una vez: cpkgs baja la base y CWM (~900 MB, pide sudo)
+    DESKTOP=xfce ./build.sh sysroot # ...o con Xfce, o lxde (el normal es CWM)
     ./build.sh add mpv netsurf      # agrega paquetes de Void al sysroot ya hecho
     ./build.sh pkgs                 # compila los paquetes de CarlOS -> build/repo
     ./build.sh initrd               # BusyBox + cinit + modulos tempranos
@@ -71,6 +71,18 @@ Directo en la Dell: `cd ~/carlos-kernel && KVER=7.4 bash remote-build.sh 2>&1 | 
 (KASAN, PROVE_LOCKING, KCOV, GCOV, autotests...; `allmodconfig` pelado los activa todos) o si algo que el initramfs necesita no
 quedo integrado (BINFMT_SCRIPT, SQUASHFS, OVERLAY_FS, USB/SATA, HID, DRM...). 
 Al cambiar de kernel hay que repetir `initrd` y `sfs` (los modulos van con su version).
+
+## CarlOS 32
+
+Para procesadores de 32 bits (i686). Es lo mismo con `BITS=32` delante, y va aparte: `build32/`, `kernel/32/`, `hub/raiz32/`.
+
+    BITS=32 ./kernel/dell-build.sh                                                  # el kernel, en la Dell
+    cd hub && BITS=32 ./crepo compilar && BITS=32 ./crepo publicar && cd ..         # CWM de 32 en el repo extra
+    BITS=32 ./build.sh sysroot && BITS=32 ./build.sh all && BITS=32 ./build.sh run-iso
+
+- El escritorio pide **SSE2**: Pentium 4, Pentium M, Atom o mas nuevo. En un Pentium III arranca, pero solo la terminal.
+- Lo que se ve distinto esta en `pkgs/*/files32/`: esos archivos van encima de los de `files/`.
+- Los programas en C no necesitan el gcc de Arch: `pkgs/32/gcc` usa el de `hub/raiz32`.
 
 ## Piezas
 

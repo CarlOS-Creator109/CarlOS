@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""cpkgs-build SALIDA DIR...  compila cada DIR/receta a .cpk y arma SALIDA/carlos.json"""
+"""cpkgs-build SALIDA DIR...  compila cada DIR/receta a .cpk y arma SALIDA/carlos.json
+Con CPKGS_ARCH=i686: elige esa arquitectura y encima de files/ pone lo que haya en DIR/files32/ (el aspecto de CarlOS 32)"""
 import hashlib, io, json, os, shutil, subprocess, sys, tarfile, tempfile
 
 SH = r'''
@@ -13,8 +14,11 @@ cd "$srcdir"
 if declare -F pkgver >/dev/null; then v=$(pkgver); else v=$pkgver; fi
 if declare -F build >/dev/null; then ( build ) >&2; fi
 ( cd "$srcdir"; package ) >&2
-printf '%s\0' "$pkgname" "$v" "$pkgrel" "$pkgdesc" "${arch[0]}" "${depends[*]}" "${backup[*]}"
+if [ "$CPKGS_ARCH" = i686 ] && [ -d "$startdir/files32" ]; then cp -a "$startdir/files32/." "$pkgdir/"; fi
+printf '%s\0' "$pkgname" "$v" "$pkgrel" "$pkgdesc" "${arch[*]}" "${depends[*]}" "${backup[*]}"
 '''
+
+ARCH = os.environ.get("CPKGS_ARCH", "x86_64")
 
 def root_owner(t):
     t.uid = t.gid = 0
@@ -27,7 +31,9 @@ def build(out, d):
         if r.returncode:
             sys.exit(f"cpkgs-build: fallo la receta de {d}")
         name, ver, rel, desc, arch, deps, backup = r.stdout.decode().split("\0")[:7]
-        arch = "noarch" if arch == "any" else arch
+        if arch != "any" and ARCH not in arch.split():
+            sys.exit(f"cpkgs-build: {d} no es para {ARCH}")
+        arch = "noarch" if arch == "any" else ARCH
         pkgver = f"{name}-{ver}_{rel}"
         pkgdir = os.path.join(tmp, "pkg")
         meta = {"conf_files": ["/" + b for b in backup.split()]}

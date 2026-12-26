@@ -7,3 +7,5 @@ __pycache__/
 # por si acaso: ninguna llave, menos la publica
 *.pem
 !/llave-publica.pem
+/salida32/
+/raiz32/

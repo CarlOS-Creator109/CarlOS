@@ -1,0 +1,19 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# gcc de CarlOS 32: compila UN .c con el gcc de hub/raiz32 (gcc -m32 de Arch pide lib32 que no traen lo estatico)
+# No pide sudo: entra a la raiz con un espacio de nombres de usuario.
+set -e
+R=$(realpath "$(dirname "$0")/../../hub/raiz32")
+[ -x "$R/usr/bin/gcc" ] || { echo "falta hub/raiz32: BITS=32 ./hub/crepo raiz" >&2; exit 1; }
+a=(); src=; out=a.out
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift ;;
+        *.c) src=$1 ;;
+        *) a+=("$1") ;;
+    esac
+    shift
+done
+unshare -r chroot "$R" /usr/bin/env -i PATH=/usr/bin TMPDIR=/tmp /usr/bin/sh -c '
+    d=$(mktemp -d) && cat > $d/x.c && gcc "$@" -o $d/x $d/x.c >&2 && cat $d/x; r=$?; rm -rf $d; exit $r' sh "${a[@]}" < "$src" > "$out"
+chmod 755 "$out"

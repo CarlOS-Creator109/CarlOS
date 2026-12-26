@@ -387,10 +387,13 @@ rm -rf "$T/boot/grub/carlos"; cp -r /usr/share/carlos/grub "$T/boot/grub/carlos"
 
 if [ "$PONGRUB" = si ]; then
     if [ -n "$EFI" ]; then
-        say "GRUB (UEFI)"
-        run grub-install --target=x86_64-efi --efi-directory="$T/boot/efi" \
+        # el GRUB va segun el firmware, no segun el procesador: hay maquinas de 64 bits con UEFI de 32
+        GT=x86_64-efi; [ "$(cat /sys/firmware/efi/fw_platform_size 2>/dev/null)" != 32 ] || GT=i386-efi
+        [ -d "/usr/lib/grub/$GT" ] || die "falta el paquete grub-$GT"
+        say "GRUB (UEFI, $GT)"
+        run grub-install --target=$GT --efi-directory="$T/boot/efi" \
             --boot-directory="$T/boot" --bootloader-id=CarlOS \
-        || run grub-install --target=x86_64-efi --efi-directory="$T/boot/efi" \
+        || run grub-install --target=$GT --efi-directory="$T/boot/efi" \
             --boot-directory="$T/boot" --removable \
         || die "grub-install (UEFI) fallo"
     else
