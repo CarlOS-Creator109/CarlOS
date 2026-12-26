@@ -2,17 +2,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Servidor del repo externo de CarlOS para Render. Sin dependencias.
 
-No guarda paquetes ni conoce la llave privada: lee el indice firmado del release de GitHub y manda a cpkgs a bajar
-cada .cpk directo de ahi (302). Asi Render no gasta su cuota, y si alguien se metiera aqui no podria cambiar un paquete:
-cpkgs revisa tu firma.
+    GitHub (almacen) -> Render (esto) -> cpkgs -> CarlOS
+
+Cada .cpk se trae de GitHub y se pasa a cpkgs conforme llega: no se guarda nada en Render. Tampoco conoce la llave privada;
+si alguien se metiera aqui no podria cambiar un paquete, porque cpkgs revisa tu firma.
 
   /repo.cpkrepo         indice firmado (lo que pide cpkgs -Sy)
-  /NOMBRE-VER_REL.cpk   redirige a GitHub; solo los que estan en el indice
+  /NOMBRE-VER_REL.cpk   el paquete, traido de GitHub; solo los que estan en el indice
   /llave.pem            llave publica
   /                     la lista, para verla en el navegador
   /health               para Render
 
-Variables: GH_REPO (usuario/repo), GH_TAG (paquetes), CACHE_TTL (120 segundos), ORIGEN (otra direccion, para pruebas), PORT
+Variables: GH_REPO (usuario/repo), GH_TAG (paquetes), CACHE_TTL (120 segundos), ORIGEN (otra direccion, para pruebas), PORT,
+PASAR (no = mandar a cpkgs directo a GitHub, por si se acaba la cuota de trafico de Render)
 """
 import base64
 import html
@@ -22,6 +24,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 AQUI = os.path.dirname(os.path.realpath(__file__))
@@ -29,6 +32,7 @@ GH = os.environ.get("GH_REPO", "CarlOS-Creator109/CarlOS").strip("/")
 ORIGEN = os.environ.get("ORIGEN", "https://github.com/%s/releases/download/%s" % (GH, os.environ.get("GH_TAG", "paquetes"))).rstrip("/")
 TTL = float(os.environ.get("CACHE_TTL", "120"))
 MAXIMO = 32 << 20
+PASAR = os.environ.get("PASAR", "si").lower() not in ("no", "0")
 
 
 def lee(n):
@@ -115,6 +119,35 @@ class H(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(cuerpo)
 
+    def paquete(self, arch, p):
+        url, tam, tipo = ORIGEN + "/" + urllib.parse.quote(arch), p.get("filename-size"), "application/octet-stream"
+        if not PASAR:
+            return self.manda(302, Location=url)
+        try:
+            g = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "carlos-paquetes"}), timeout=30)
+        except OSError as e:
+            print("paquete %s: %s" % (arch, e), flush=True)
+            return self.manda(502, ("GitHub no me dio %s: %s\n" % (arch, e)).encode())
+        with g:
+            tam = g.headers.get("Content-Length") or tam
+            self.send_response(200)
+            self.send_header("Content-Type", tipo)
+            if tam:
+                self.send_header("Content-Length", str(tam))
+            self.send_header("Connection", "close")     # si GitHub se corta a medias, cpkgs ve que falta y reintenta
+            self.end_headers()
+            self.close_connection = True
+            if self.command == "HEAD":
+                return
+            try:
+                while True:
+                    b = g.read(1 << 16)
+                    if not b:
+                        break
+                    self.wfile.write(b)
+            except (OSError, HTTPException) as e:
+                print("paquete %s a medias: %s" % (arch, e), flush=True)
+
     def do_GET(self):
         r = urllib.parse.unquote(self.path.split("?", 1)[0])
         if r == "/health":
@@ -127,7 +160,7 @@ class H(BaseHTTPRequestHandler):
                 return self.manda(503, ("no pude leer GitHub: %s\n" % i.error).encode())
             return self.manda(200, i.bytes, "application/octet-stream")
         if r[1:] in i.archivos:
-            return self.manda(302, Location=ORIGEN + "/" + urllib.parse.quote(r[1:]))
+            return self.paquete(r[1:], i.info["paquetes"][i.archivos[r[1:]]])
         if r == "/":
             prot = self.headers.get("X-Forwarded-Proto", "http").split(",")[0]
             return self.manda(200, pagina(i, "%s://%s" % (prot, self.headers.get("Host", "TU-SERVIDOR"))), "text/html; charset=utf-8")

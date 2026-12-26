@@ -1,12 +1,13 @@
 # hub: el repo externo de paquetes de CarlOS
 
-    tu PC (crepo: compila y FIRMA) --> GitHub (release "paquetes": almacen) --> Render (server.py: la URL) --> cpkgs
+    tu PC (crepo: compila y FIRMA) --> GitHub (release "paquetes": almacen) --> Render (server.py) --> cpkgs --> CarlOS
 
 Es la receta del hub de BASIC-OS, con una diferencia: aqui lo que se baja se instala como **root**, asi que no hay subida
 abierta con clave. El indice va firmado con tu llave privada, que solo esta en tu PC. Si alguien se mete a Render o a GitHub
 y cambia algo, `cpkgs` lo rechaza.
 
-Render no carga los paquetes: manda a bajarlos directo de GitHub. Y si esta dormido o caido, `cpkgs` usa el `espejo`.
+Los paquetes pasan por Render conforme llegan de GitHub, sin guardarse ahi. Si Render esta caido, `cpkgs` usa el `espejo`.
+El plan gratis incluye 5 GB de trafico al mes; si se acercan, pon la variable `PASAR=no` en Render y `cpkgs` baja directo de GitHub.
 
 ## Una sola vez
 
