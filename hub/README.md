@@ -13,7 +13,7 @@ Render no carga los paquetes: manda a bajarlos directo de GitHub. Y si esta dorm
 1. `./crepo llave` crea la llave (`~/.config/crepo/extra.pem`). **Guarda una copia en una USB** y no la subas a ningun lado.
 2. Sube CarlOS a GitHub (con `hub/llave-publica.pem`) y corre `./crepo compilar && ./crepo publicar`.
 3. En Render: New > Blueprint > el repo de CarlOS. Usa el `render.yaml`; no hay que poner ninguna clave.
-4. Si la direccion no quedo `carlos-paquetes.onrender.com`, cambiala en `cpkgs/cpkgs.conf`.
+4. Si la direccion no quedo `carlos-sikf.onrender.com`, cambiala en `cpkgs/cpkgs.conf`.
 
 ## Agregar un programa
 
