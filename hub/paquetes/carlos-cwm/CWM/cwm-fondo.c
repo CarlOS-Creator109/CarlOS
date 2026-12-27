@@ -5,6 +5,9 @@
  * del escritorio siguen siendo de CWM), manda solo los cuadritos que cambian y se ven, y descansa si
  * todo esta tapado o si alguien pone un fondo de verdad (feh, nitrogen, pcmanfm --desktop...).
  *
+ * Tambien pinta encima los iconos del escritorio: CFileM pone por cada uno una ventana InputOnly con su dibujo en la
+ * propiedad _CWM_ICONO (ancho y alto en uint32, y los pixeles ARGB premultiplicados); aqui solo se componen.
+ *
  * Que fondo poner lo dice ~/.config/cwm/fondo (lo escribe cwm-fondos):
  *   fondo=auto | olas:carlos | olas:navidad | olas:noche | imagen:/ruta/a/la/foto.jpg
  *   ajuste=llenar | ajustar | estirar | centro | mosaico        nieve=auto | si | no
@@ -42,7 +45,9 @@ static Display *dpy;
 static Window root;
 static int W, H, tw, th, nmon, nrect, ncopos, fallo_shm;
 static uint32_t *fb, *bg;               /* lo que se ve / el degradado quieto */
-static uint8_t *sucio, *antes, *tapado;
+static uint8_t *sucio, *antes, *tapado, *con_icono;
+typedef struct { Window w; int x, y, an, al, visto, leer; uint32_t *px; } Icono;          /* los del escritorio (cfilem --escritorio) */
+static Icono *ic; static int nic; static Atom a_icono;
 static Rect mon[16], tapa[256];
 static Copo *copos;
 static float sen[NSEN];
@@ -90,8 +95,9 @@ static void lee_tema(const char *dir)
 static void paleta(const char *n)       /* las mismas de cwm-tema */
 {
     static const struct { const char *n; unsigned long a, b, l; int nieve; } p[] = {
-        { "carlos", 0xffd640, 0xe8920e, 0xfffbe4, 0 }, { "navidad", 0x070e2c, 0x143470, 0x96c4ff, 100 }, { "noche", 0x080c16, 0x0e302c, 0x5cd68c, 0 } };
-    for (int i = 0; i < 3; i++) if (!strcmp(n, p[i].n)) { c_arriba = p[i].a; c_abajo = p[i].b; c_linea = p[i].l; nieve = p[i].nieve; }
+        { "carlos", 0xffd640, 0xe8920e, 0xfffbe4, 0 }, { "navidad", 0x070e2c, 0x143470, 0x96c4ff, 100 }, { "noche", 0x080c16, 0x0e302c, 0x5cd68c, 0 },
+        { "carlos32", 0x3cc0ff, 0x0082d6, 0xf0ffd2, 0 }, { "navidad32", 0x070e2c, 0x143470, 0x96c4ff, 100 } };
+    for (int i = 0; i < 5; i++) if (!strcmp(n, p[i].n)) { c_arriba = p[i].a; c_abajo = p[i].b; c_linea = p[i].l; nieve = p[i].nieve; }
 }
 
 static void elige(const char *f)
@@ -225,16 +231,58 @@ static void cae_nieve(float t, float dt)
     }
 }
 
-static void mira_ventanas(void)         /* que cuadritos estan tapados por una ventana */
+static void lee_icono(Icono *o)
+{
+    Atom t; int f; unsigned long n = 0, b; unsigned char *d = NULL;
+    o->leer = 0; free(o->px); o->px = NULL;
+    if (XGetWindowProperty(dpy, o->w, a_icono, 0, 65536, False, a_icono, &t, &f, &n, &b, &d) == Success && d && f == 8 && n >= 8) {
+        uint32_t t2[2]; memcpy(t2, d, 8);
+        if (t2[0] && t2[1] && t2[0] <= 256 && t2[1] <= 256 && n == 8 + 4ul * t2[0] * t2[1]) { o->an = (int)t2[0]; o->al = (int)t2[1]; o->px = malloc(n - 8); memcpy(o->px, d + 8, n - 8); }
+    }
+    if (d) XFree(d);
+}
+
+static void un_icono(Window w, int x, int y)
+{
+    int i = 0; while (i < nic && ic[i].w != w) i++;
+    if (i == nic) {
+        Atom t; int f; unsigned long n, b; unsigned char *d = NULL;             /* tiene dibujo? */
+        XGetWindowProperty(dpy, w, a_icono, 0, 0, False, AnyPropertyType, &t, &f, &n, &b, &d); if (d) XFree(d);
+        if (t != a_icono) return;
+        ic = realloc(ic, sizeof *ic * (size_t)(nic + 1)); ic[nic++] = (Icono){ .w = w, .leer = 1 }; XSelectInput(dpy, w, PropertyChangeMask);
+    }
+    ic[i].x = x; ic[i].y = y; ic[i].visto = 1; if (ic[i].leer) lee_icono(&ic[i]);
+}
+
+/* los cuadritos con icono se pintan de nuevo desde el fondo en cada cuadro; solo se mandan a la pantalla si algo cambio ahi */
+static void pinta_iconos(void)
+{
+    for (int i = 0; i < nic; i++) for (int y = 0; ic[i].px && y < ic[i].al; y++) {
+        int sy = ic[i].y + y; if (sy < 0 || sy >= H) continue;
+        for (int x = 0; x < ic[i].an; x++) {
+            uint32_t s = ic[i].px[y * ic[i].an + x]; int sx = ic[i].x + x; if (!s || sx < 0 || sx >= W) continue;
+            uint32_t *p = &fb[sy * W + sx], a = 255 - (s >> 24), rb = (*p & 0xff00ff) * a, g = (*p >> 8 & 255) * a;
+            rb = (rb + 0x800080 + (rb >> 8 & 0xff00ff)) >> 8 & 0xff00ff; g = (g + 128 + (g >> 8)) >> 8; *p = (s & 0xffffff) + (rb | g << 8);
+        }
+    }
+}
+
+static void mira_ventanas(void)         /* que cuadritos estan tapados por una ventana, y donde hay iconos */
 {
     Window r, p, *k = NULL; unsigned n = 0;
-    nrect = 0;
+    nrect = 0; for (int i = 0; i < nic; i++) ic[i].visto = 0;
     if (XQueryTree(dpy, root, &r, &p, &k, &n)) for (unsigned i = 0; i < n && nrect < 256; i++) {
         XWindowAttributes a;
-        if (XGetWindowAttributes(dpy, k[i], &a) && a.map_state == IsViewable && a.class == InputOutput && a.width >= TW && a.height >= TH)
+        if (!XGetWindowAttributes(dpy, k[i], &a) || a.map_state != IsViewable) continue;
+        if (a.class == InputOnly) { un_icono(k[i], a.x, a.y); continue; }
+        if (a.class == InputOutput && a.width >= TW && a.height >= TH)
             tapa[nrect++] = (Rect){ a.x, a.y, a.width + 2 * a.border_width, a.height + 2 * a.border_width };
     }
     if (k) XFree(k);
+    for (int i = 0; i < nic; i++) if (!ic[i].visto) { free(ic[i].px); ic[i--] = ic[--nic]; }
+    memset(con_icono, 0, (size_t)tw * th);
+    for (int i = 0; i < nic; i++) for (int y = ic[i].y < 0 ? 0 : ic[i].y / TH; ic[i].px && y <= (ic[i].y + ic[i].al - 1) / TH && y < th; y++)
+        for (int x = ic[i].x < 0 ? 0 : ic[i].x / TW; x <= (ic[i].x + ic[i].an - 1) / TW && x < tw; x++) con_icono[y * tw + x] = 1;
     memset(tapado, 1, (size_t)tw * th);                         /* lo que no cae en ningun monitor cuenta como tapado */
     for (int m = 0; m < nmon; m++) for (int y = mon[m].y / TH; y <= (mon[m].y + mon[m].h - 1) / TH && y < th; y++)
         for (int x = mon[m].x / TW; x <= (mon[m].x + mon[m].w - 1) / TW && x < tw; x++) tapado[y * tw + x] = 0;
@@ -259,7 +307,7 @@ static void prepara(void)               /* memoria y dibujo quieto, con W, H y l
 {
     tw = (W + TW - 1) / TW; th = (H + TH - 1) / TH;
     bg = calloc((size_t)W * H, 4);
-    sucio = calloc((size_t)tw * th, 1); antes = calloc((size_t)tw * th, 1); tapado = calloc((size_t)tw * th, 1);
+    sucio = calloc((size_t)tw * th, 1); antes = calloc((size_t)tw * th, 1); tapado = calloc((size_t)tw * th, 1); con_icono = calloc((size_t)tw * th, 1);
     for (int i = 0; i < NSEN; i++) sen[i] = sinf((float)i * 6.2831853f / NSEN);
     if (!imagen[0] || !pon_imagen()) { if (imagen[0]) { imagen[0] = 0; olas = 1; } hace_degradado(); }
     ncopos = nieve ? (int)((size_t)W * H / 9000 * (size_t)nieve / 100) : 0;
@@ -331,7 +379,7 @@ int main(int argc, char **argv)
     XSetErrorHandler(xerr);
 
     /* solo uno a la vez: el nuevo se queda con la seleccion y el viejo se despide */
-    Atom sel = XInternAtom(dpy, "_CWM_FONDO", False), pmap = XInternAtom(dpy, "_XROOTPMAP_ID", False);
+    Atom sel = XInternAtom(dpy, "_CWM_FONDO", False), pmap = XInternAtom(dpy, "_XROOTPMAP_ID", False); a_icono = XInternAtom(dpy, "_CWM_ICONO", False);
     Window yo = XCreateSimpleWindow(dpy, root, -5, -5, 1, 1, 0, 0, 0);
     XSetSelectionOwner(dpy, sel, yo, CurrentTime);
 
@@ -368,13 +416,14 @@ int main(int argc, char **argv)
     if (!olas && !ncopos) quieto = 1;                           /* una foto sin nieve: no hay nada que animar */
 
     XSelectInput(dpy, root, SubstructureNotifyMask | StructureNotifyMask | PropertyChangeMask);
-    int pausa = hay_fondo(pmap), mirar = 1, listo = 0;
+    uint8_t *tenia = calloc((size_t)tw * th, 1); int pausa = hay_fondo(pmap), mirar = 1, listo = 0;
     double t0 = ahora() - 40, ult = ahora();
     for (;;) {
         while (XPending(dpy)) {
             XEvent ev; XNextEvent(dpy, &ev);
             if (ev.type == SelectionClear) return 0;
-            if (ev.type == PropertyNotify) { if (ev.xproperty.atom == pmap) { pausa = hay_fondo(pmap); listo = 0; } }
+            if (ev.type == PropertyNotify && ev.xproperty.window != root) { if (ev.xproperty.atom == a_icono) for (int i = 0; i < nic; i++) if (ic[i].w == ev.xproperty.window) ic[i].leer = mirar = 1; }
+            else if (ev.type == PropertyNotify) { if (ev.xproperty.atom == pmap) { pausa = hay_fondo(pmap); listo = 0; } }
             else if (ev.type == ConfigureNotify && ev.xconfigure.window == root) {
                 if (ev.xconfigure.width != W || ev.xconfigure.height != H) { XCloseDisplay(dpy); execvp(argv[0], argv); return 1; }
             } else mirar = 1;
@@ -389,7 +438,8 @@ int main(int argc, char **argv)
             XClearWindow(dpy, root); XFreePixmap(dpy, pm); XSync(dpy, False);
             listo = 1;
         }
-        if (mirar) { mira_ventanas(); mirar = 0; }
+        int movio = mirar;              /* algo se destapo o un icono cambio: esos cuadritos se mandan aunque las olas no los toquen */
+        if (mirar) { memcpy(tenia, con_icono, (size_t)tw * th); mira_ventanas(); mirar = 0; }
         int libres = 0;
         for (int i = 0; i < tw * th; i++) libres += !tapado[i];
         if (!libres) { poll(&pf, 1, -1); ult = ahora(); continue; }
@@ -398,12 +448,14 @@ int main(int argc, char **argv)
         if (dt > .2f) dt = .2f;
         uint8_t *x = antes; antes = sucio; sucio = x;           /* borra lo del cuadro anterior */
         memset(sucio, 0, (size_t)tw * th);
-        for (int i = 0; i < tw * th; i++) if (antes[i]) {
+        for (int i = 0; i < tw * th; i++) if (antes[i] || con_icono[i] || (movio && tenia[i])) {
             int bx = i % tw * TW, by = i / tw * TH, bw = bx + TW > W ? W - bx : TW;
             for (int y = by; y < by + TH && y < H; y++) memcpy(&fb[y * W + bx], &bg[y * W + bx], (size_t)bw * 4);
         }
         dibuja_olas(t);
         cae_nieve(t, dt);
+        pinta_iconos();
+        if (movio) for (int i = 0; i < tw * th; i++) sucio[i] |= con_icono[i] | tenia[i];
         for (int y = 0; y < th; y++) for (int a = 0; a < tw; a++) {
             int b = a;
             while (b < tw && (sucio[y * tw + b] | antes[y * tw + b]) && !tapado[y * tw + b]) b++;

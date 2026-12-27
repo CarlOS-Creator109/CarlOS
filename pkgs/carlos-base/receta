@@ -1,6 +1,6 @@
 # Base de CarlOS: init de la etapa 2, escritorio automatico, identidad
 pkgname=carlos-base
-pkgver=0.13
+pkgver=0.14
 pkgrel=1
 pkgdesc="Base de CarlOS: cinit2, escritorio automatico, apagar/reiniciar (sin systemd) y os-release"
 arch=(any)

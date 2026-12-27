@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=CFileM
+GenericName=Administrador de archivos
+Comment=Los archivos y carpetas de CarlOS
+Exec=cfilem %U
+Icon=cfilem
+Terminal=false
+StartupWMClass=CFileM
+Categories=System;FileManager;
+MimeType=inode/directory;
+Keywords=archivos;carpetas;files;

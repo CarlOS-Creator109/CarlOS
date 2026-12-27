@@ -29,9 +29,12 @@
 #include <unistd.h>
 #include "apps.h"
 
-#define VERSION "0.5"
+#define VERSION "0.9"
 #define MAXMENU 40
 #define MAXDOCK 48
+#define MAXPZ 12                        /* barras y docks en total */
+#define MAXTAR 60                       /* ventanas que caben en una barra */
+#define BARRA_V 48                      /* ancho de una barra parada */
 #define ICONO 40                        /* lado de los iconos del dock */
 #define ROLLO 11                        /* ancho de los rollitos de las orillas del dock */
 #define PEST_W 64                       /* la pestana que queda cuando esta enrollado */
@@ -47,16 +50,16 @@ static struct {
     int th, bs, lado, bw, btn, margin, menu_h, pad, barra_h, dock_h;
     unsigned long act_bg, ina_bg, act_text, ina_text, act_border, ina_border;
     unsigned long menu_bg, menu_sel, menu_text, menu_seltext, menu_border;
-    unsigned long barra_bg, barra_text, dock_bg, dock_borde;
+    unsigned long barra_bg, barra_text, barra_fg, dock_bg, dock_borde;       /* barra_fg: la letra de la barra; barra_text: la del dock y el panel */
     char fuente[100];
-    Img tb_m[2], bs_m[2], bs_r[2], b[NBTN][2], triste[2], menu_bg_i, menu_sel_i, barra_i, dock_i;
-    Pic logo, app, cara[3], en[5], poder;
+    Img tb_m[2], bs_m[2], bs_r[2], b[NBTN][2], triste[2], menu_bg_i, menu_sel_i, barra_i, dock_i, barra_v, dock_v;
+    Pic logo, app, app_m, cara[3], en[5], poder;
 } T = {
     .th = 22, .bs = 6, .lado = 4, .bw = 1, .btn = 14, .margin = 5, .menu_h = 22, .pad = 10, .barra_h = 24, .dock_h = 60,
     .act_bg = 0x2f9e5a, .ina_bg = 0x7d8c83, .act_text = 0xffffff, .ina_text = 0xdde6e0,
     .act_border = 0x1f6e3c, .ina_border = 0x5f6c64,
     .menu_bg = 0xf4f7f2, .menu_sel = 0x2f9e5a, .menu_text = 0x1c2a22, .menu_seltext = 0xffffff,
-    .menu_border = 0x1f6e3c, .barra_bg = 0xe8efea, .barra_text = 0x1c2a22, .dock_bg = 0xe8efea,
+    .menu_border = 0x1f6e3c, .barra_bg = 0xe8efea, .barra_text = 0x1c2a22, .barra_fg = 1ul << 24, .dock_bg = 0xe8efea,
     .dock_borde = 0x8aa095, .fuente = "DejaVu Sans",
 };
 
@@ -68,7 +71,7 @@ typedef struct Client {
     int iconic, max, full, nodeco;
     int minw, minh, maxw, maxh, basew, baseh, incw, inch, zona;
     char name[256], cls[128];
-    Pic icon;
+    Pic icon, mini;
     struct Client *next;
 } Client;
 
@@ -77,26 +80,39 @@ typedef struct { int x, y, w, h; char nombre[40]; } Mon;
 typedef struct { char label[64], cmd[256], bin[64]; Pic icon; } Lanzador;
 typedef struct { int x; Lanzador *l; Client *c; } DockItem;       /* sin l ni c = separador */
 
+enum { P_BARRA, P_DOCK };
+typedef struct {                        /* una barra o un dock; puede haber varios */
+    int tipo, lado, m;                  /* lado = ARR, ABA, IZQ o DER; m = pantalla, -1 si no esta conectada */
+    char nom[40];                       /* nombre de esa pantalla, o "principal" */
+    Window w, sensor;
+    Rect r;                             /* la franja que ocupa en su orilla */
+    int hover, z_menu, z_fin, z_poder, nt, paso;        /* barra: zonas a lo largo, y un rectangulo por ventana */
+    Client *t[MAXTAR];
+    int n, largo, vis, alto, rollo, pest, orilla, era;  /* dock */
+    long pest_hasta;                    /* cuando esconder la pestana (0 = nunca) */
+    DockItem it[MAXDOCK];
+} Pieza;
+
 static Display *dpy;
-static int scr, depth, sw, sh, wm_error, ncascade, nmon, n_menu_items, n_lanz, n_dock, dock_w, dock_hover = -1, dock_vis, dock_alto, dock_rollo, dock_pest;
-static long pest_hasta;                 /* cuando esconder la pestana del dock (0 = nunca) */
-static Cursor cur_pest;
-static Window root, barra, dock, tip, sensor;
+static int scr, depth, sw, sh, wm_error, ncascade, nmon, n_menu_items, n_lanz, n_pz, editando, menu_ancla;
+static Pieza pz[MAXPZ], *ed_enc;
+static char tip_txt[300];
+static Window root, tip;
 static Visual *vis;
 static GC gc;
 static XftFont *font, *fontb, *fontg;
 static Client *clients, *focused, *triste;          /* triste = el que tiene el mouse sobre cerrar */
-static Cursor cur_norm, cur_move, cur_borde[16], cur_rollo;
+static Cursor cur_norm, cur_move, cur_borde[16], cur_rollo[2], cur_pest[4];
 enum { IZQ = 1, DER = 2, ARR = 4, ABA = 8 };             /* bordes; dos juntos = esquina */
 static Mon mon[16];
-static int mprim, mbarra, mdock, rr_base = -1, rr_cambio;
+static Rect libre[16];                  /* lo que dejan las barras y los docks en cada pantalla */
+static int mprim, rr_base = -1, rr_cambio;
 static unsigned long conectadas;
 static struct { char barra[40], dock[40], nuevas[40], maximizar[40]; } cfg;    /* ~/.config/cwm/config */
 static char **g_argv, tema_dir[1200];
 static pid_t fondo_pid;
 static struct { char label[64], cmd[256]; int sep; } menu_items[MAXMENU];
 static Lanzador lanz[24];
-static DockItem dock_it[MAXDOCK];
 
 enum { WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, UTF8_STRING, _MOTIF_WM_HINTS, NET_CHECK, NET_SUPPORTED,
        NET_NAME, NET_ICON, NET_TYPE, NET_DOCK, NET_DESKTOP, NET_SPLASH, NET_STATE, NET_FULL, NET_MAXV, NET_MAXH, NET_HIDDEN,
@@ -113,6 +129,8 @@ static Atom A[NATOMS];
 static int xerr(Display *d, XErrorEvent *e) { (void)d; if (wm_error == 1 && e->error_code == BadAccess) wm_error = 2; return 0; }
 static void die(const char *m) { fprintf(stderr, "cwm: %s\n", m); exit(1); }
 static void draw_barra(void);
+static Client *ventana_de(Lanzador *l);
+static void arma_limpia(void);
 static long ahora_ms(void);
 static void draw_dock(void);
 static void build_dock(void);
@@ -227,8 +245,6 @@ static void lee_monitores(void)
         if (m) XRRFreeMonitors(m);
     }
     if (!nmon) mon[nmon++] = (Mon){ 0, 0, sw, sh, "" };
-    mbarra = mon_llamado(cfg.barra, mprim);
-    mdock = mon_llamado(cfg.dock, mprim);
 }
 
 static int mon_en(int x, int y)
@@ -238,14 +254,7 @@ static int mon_en(int x, int y)
     return mprim;
 }
 
-/* lo que queda libre en un monitor, sin la barra ni el dock */
-static Rect area(int m)
-{
-    Rect r = { mon[m].x, mon[m].y, mon[m].w, mon[m].h };
-    if (m == mbarra) { r.y += T.barra_h; r.h -= T.barra_h; }
-    if (m == mdock && !dock_rollo) r.h -= T.dock_h;
-    return r;
-}
+static Rect area(int m) { return libre[m]; }
 
 /* donde cae una ventana maximizada: su pantalla, o todas si asi esta en la configuracion */
 static Rect area_max(int m)
@@ -320,6 +329,19 @@ static Pixmap sube(uint32_t *buf, int w, int h, int prof)       /* se queda con 
     return pm;
 }
 
+/* la misma imagen acostada: para barras y docks parados */
+static Img load_girada(const char *name, int ancho)
+{
+    Img im = { 0, ancho, 8 }; int w, h;
+    uint32_t *b = depth == 24 ? lee_raw(name, &w, &h) : NULL, *d;
+    if (!b) return im;
+    d = malloc((size_t)ancho * 8 * 4);
+    for (int y = 0; y < 8; y++) for (int x = 0; x < ancho; x++) d[y * ancho + x] = b[(x * h / ancho) * w];
+    free(b);
+    im.pm = sube(d, ancho, 8, depth);
+    return im;
+}
+
 static Img load_img(const char *name)
 {
     Img im = { 0, 0, 0 };
@@ -389,7 +411,7 @@ static int busca_icono(const char *n, char *out, size_t max)
 
 static Pic pic_archivo(const char *nombre, int lado)
 {
-    char p[900]; Pic r = { 0, 0, 0 };
+    char p[1200]; Pic r = { 0, 0, 0 };
     GdkPixbuf *g = busca_icono(nombre, p, sizeof p) ? gdk_pixbuf_new_from_file_at_size(p, lado, lado, NULL) : NULL;
     if (!g) return r;
     int w = gdk_pixbuf_get_width(g), h = gdk_pixbuf_get_height(g), st = gdk_pixbuf_get_rowstride(g), ch = gdk_pixbuf_get_n_channels(g);
@@ -402,6 +424,45 @@ static Pic pic_archivo(const char *nombre, int lado)
     r = hace_pic(d, w, h, lado);
     free(d); g_object_unref(g);
     return r;
+}
+
+static double luz(unsigned long c)      /* que tan claro se ve un color, de 0 a 1 */
+{
+    double v = 0, k[3] = { .2126, .7152, .0722 };
+    for (int i = 0; i < 3; i++) { double x = (double)(c >> (16 - 8 * i) & 255) / 255; v += k[i] * x * x; }
+    return v;
+}
+
+static unsigned long hacia(unsigned long a, unsigned long b, double t)
+{
+    unsigned long o = 0;
+    for (int s = 16; s >= 0; s -= 8) { double x = (double)(a >> s & 255), y = (double)(b >> s & 255); o |= (unsigned long)(x + (y - x) * t + .5) << s; }
+    return o;
+}
+
+/* el color que eligio el usuario (cwm-color) tapa al del tema: mismo degradado, y letra clara u oscura segun convenga */
+static struct { Img i, v; unsigned long bg, fg; } BU;
+static void color_barra(void)
+{
+    char l[100]; unsigned long c = 1ul << 24;
+    FILE *f = abre_config("color");
+    while (f && fgets(l, sizeof l, f)) if (!strncmp(l, "barra=", 6)) c = strspn(l + 6, "0123456789abcdefABCDEF") == 6 ? parse_color(l + 6) : 1ul << 24;
+    if (f) fclose(f);
+    if (BU.i.pm) XFreePixmap(dpy, BU.i.pm);
+    if (BU.v.pm) XFreePixmap(dpy, BU.v.pm);
+    BU.i.pm = BU.v.pm = 0; BU.bg = T.barra_bg; BU.fg = T.barra_fg;
+    if (c >> 24) return;                                        /* auto */
+    BU.bg = c; BU.fg = luz(c) > .22 ? hacia(c, 0x000000, .82) : 0xffffff;
+    if (depth != 24) return;
+    unsigned long arr = hacia(c, 0xffffff, .28), aba = hacia(c, 0x000000, .12);
+    for (int v = 0; v < 2; v++) {
+        int h = v ? BARRA_V : T.barra_h; uint32_t *b = malloc((size_t)h * 8 * 4);
+        for (int y = 0; y < h; y++) {
+            unsigned long p = y == 0 ? hacia(arr, 0xffffff, .4) : y == h - 1 ? hacia(aba, 0x000000, .35) : hacia(arr, aba, (double)y / (h - 1));
+            for (int x = 0; x < 8; x++) b[v ? x * h + y : y * 8 + x] = (uint32_t)p;
+        }
+        if (v) BU.v = (Img){ sube(b, h, 8, depth), h, 8 }; else BU.i = (Img){ sube(b, 8, h, depth), 8, h };
+    }
 }
 
 static void load_tema(void)
@@ -420,7 +481,7 @@ static void load_tema(void)
             NUM(th); NUM(bs); NUM(lado); NUM(bw); NUM(btn); NUM(margin); NUM(menu_h); NUM(pad); NUM(barra_h); NUM(dock_h);
             COL(act_bg); COL(ina_bg); COL(act_text); COL(ina_text); COL(act_border); COL(ina_border);
             COL(menu_bg); COL(menu_sel); COL(menu_text); COL(menu_seltext); COL(menu_border);
-            COL(barra_bg); COL(barra_text); COL(dock_bg); COL(dock_borde);
+            COL(barra_bg); COL(barra_text); COL(barra_fg); COL(dock_bg); COL(dock_borde);
             if (!strcmp(k, "fuente")) snprintf(T.fuente, sizeof T.fuente, "%.99s", v);
         }
         fclose(f);
@@ -436,11 +497,14 @@ static void load_tema(void)
     }
     T.menu_bg_i = load_img("menu_bg"); T.menu_sel_i = load_img("menu_sel");
     T.barra_i = load_img("barra"); T.dock_i = load_img("dock");
+    T.barra_v = load_girada("barra", BARRA_V); T.dock_v = load_girada("dock", T.dock_h);
     static const char *en[5] = { "en_sesion", "en_suspender", "en_hibernar", "en_reiniciar", "en_apagar" }, *cr[3] = { "cara_normal", "cara_triste", "cara_dormido" };
     for (int i = 0; i < 5; i++) T.en[i] = load_pic(en[i], ICONO);
     for (int i = 0; i < 3; i++) T.cara[i] = load_pic(cr[i], 76);
     T.poder = load_pic("en_apagar", 18);
-    T.logo = load_pic("logo", T.barra_h - 2); T.app = load_pic("icono_app", ICONO);
+    T.logo = load_pic("logo", T.barra_h - 2); T.app = load_pic("icono_app", ICONO); T.app_m = load_pic("icono_app", 16);
+    if (T.barra_fg >> 24) T.barra_fg = T.barra_text;
+    color_barra();
 }
 
 /* ---------------------------------------------------------------- dibujo */
@@ -472,11 +536,8 @@ static void put_pic(Drawable d, Pic *p, int x, int y)
     XRenderFreePicture(dpy, dst);
 }
 
-static int ancho(XftFont *f, const char *s, int n)
-{
-    XGlyphInfo g; XftTextExtentsUtf8(dpy, f, (const FcChar8 *)s, n, &g);
-    return g.xOff;
-}
+#include "letras.h"
+static int ancho(XftFont *f, const char *s, int n) { return letras(NULL, NULL, f, 0, 0, s, n); }
 
 /* texto UTF-8 centrado en vertical dentro de y..y+h; si no cabe en maxw lo corta con "..." */
 static int texto(Drawable d, XftFont *f, unsigned long col, int x, int y, int h, const char *s, int maxw, int centrado)
@@ -494,7 +555,7 @@ static int texto(Drawable d, XftFont *f, unsigned long col, int x, int y, int h,
     XRenderColor rc = { (col >> 16 & 255) * 257, (col >> 8 & 255) * 257, (col & 255) * 257, 0xffff };
     XftColor c; XftDraw *xd = XftDrawCreate(dpy, d, vis, DefaultColormap(dpy, scr));
     XftColorAllocValue(dpy, vis, DefaultColormap(dpy, scr), &rc, &c);
-    XftDrawStringUtf8(xd, &c, f, x, y + (h + f->ascent - f->descent) / 2, (const FcChar8 *)t, n);
+    letras(xd, &c, f, x, y + (h + f->ascent - f->descent) / 2, t, n);
     XftDrawDestroy(xd);
     return w;
 }
@@ -600,11 +661,17 @@ static void set_focus(Client *c)
     draw_barra();
 }
 
-/* la barra y el dock van encima de todo, menos de una ventana a pantalla completa */
+/* las barras y los docks van encima de todo, menos en una pantalla que tenga algo a pantalla completa */
 static void raise_focus(Client *c)
 {
     XRaiseWindow(dpy, c->frame);
-    if (!c->full) { XRaiseWindow(dpy, sensor); XRaiseWindow(dpy, dock); XRaiseWindow(dpy, barra); }
+    for (int i = 0; i < n_pz; i++) if (pz[i].m >= 0 && pz[i].w) {
+        int tapa = 0;
+        for (Client *k = clients; k; k = k->next) if (k->full && !k->iconic && mon_en(k->x + k->cw / 2, k->y + k->ch / 2) == pz[i].m) tapa = 1;
+        if (tapa) continue;
+        if (pz[i].sensor) XRaiseWindow(dpy, pz[i].sensor);
+        XRaiseWindow(dpy, pz[i].w);
+    }
     set_focus(c);
 }
 
@@ -683,7 +750,7 @@ static void read_title(Client *c)
     if (!c->name[0]) {
         XTextProperty tp; char **l = NULL; int k = 0;
         if (XGetWMName(dpy, c->win, &tp) && tp.value) {
-            if (tp.format == 8 && es_utf8(tp.value)) snprintf(c->name, sizeof c->name, "%s", (char *)tp.value);
+            if (tp.format == 8 && es_utf8(tp.value) && !strchr((char *)tp.value, 27)) snprintf(c->name, sizeof c->name, "%s", (char *)tp.value);
             else if (Xutf8TextPropertyToTextList(dpy, &tp, &l, &k) >= Success && k > 0 && *l) snprintf(c->name, sizeof c->name, "%s", *l);
             if (l) XFreeStringList(l);
             XFree(tp.value);
@@ -718,7 +785,7 @@ static void read_icon(Client *c)
         int w = mw, h = (int)v[mejor + 1];
         uint32_t *px = malloc((size_t)w * h * 4);
         for (int i = 0; i < w * h; i++) px[i] = (uint32_t)v[mejor + 2 + i];
-        c->icon = hace_pic(px, w, h, ICONO);
+        c->icon = hace_pic(px, w, h, ICONO); c->mini = hace_pic(px, w, h, 16);
         free(px);
     }
     XFree(d);
@@ -815,7 +882,7 @@ static void unmanage(Client *c, int destroyed)
         XRemoveFromSaveSet(dpy, c->win);
     }
     XDestroyWindow(dpy, c->frame);
-    if (c->icon.p) XRenderFreePicture(dpy, c->icon.p);
+    if (c->icon.p) { XRenderFreePicture(dpy, c->icon.p); XRenderFreePicture(dpy, c->mini.p); }
     for (Client **p = &clients; *p; p = &(*p)->next) if (*p == c) { *p = c->next; break; }
     int era = focused == c;
     if (era) focused = NULL;
@@ -836,32 +903,173 @@ static void salir(int reiniciar)
     exit(0);
 }
 
-/* ---------------------------------------------------------------- barra de arriba */
-static int barra_x[3];                  /* fin de: menu, titulo ; inicio del reloj */
+/* ---------------------------------------------------------------- piezas: barras y docks, los que sean y en la orilla que sea */
+static int parada(const Pieza *p) { return (p->lado & (IZQ | DER)) != 0; }
 
-static void draw_barra(void)
+static Pieza *pieza_de(Window w, int *sensor)
+{
+    if (sensor) *sensor = 0;
+    for (int i = 0; i < n_pz; i++) {
+        if (pz[i].w == w) return &pz[i];
+        if (pz[i].sensor == w) { if (sensor) *sensor = 1; return &pz[i]; }
+    }
+    return NULL;
+}
+
+/* reparte las orillas de cada pantalla: primero las barras, luego los docks; arriba y abajo van de lado a lado */
+static void coloca(void)
+{
+    for (int m = 0; m < nmon; m++) libre[m] = (Rect){ mon[m].x, mon[m].y, mon[m].w, mon[m].h };
+    for (int t = P_BARRA; t <= P_DOCK; t++) for (int v = 0; v < 2; v++) for (int i = 0; i < n_pz; i++) {
+        Pieza *p = &pz[i];
+        if (p->tipo != t || p->m < 0 || parada(p) != v) continue;
+        Rect *L = &libre[p->m], r = *L; int g = t == P_DOCK ? T.dock_h : v ? BARRA_V : T.barra_h;
+        if (v) r.w = g; else r.h = g;
+        if (p->lado == ABA) r.y = L->y + L->h - g;
+        if (p->lado == DER) r.x = L->x + L->w - g;
+        p->r = r;
+        if (t == P_DOCK && p->rollo) continue;                  /* escondido no ocupa lugar */
+        if (v) L->w -= g; else L->h -= g;
+        if (p->lado == ARR) L->y += g;
+        if (p->lado == IZQ) L->x += g;
+    }
+}
+
+/* a que pantalla va cada una. Las de una pantalla desconectada se guardan hasta que vuelva */
+static void ubica_piezas(void)
+{
+    for (int t = P_BARRA; t <= P_DOCK; t++) {
+        int hay = 0; Pieza *una = NULL;
+        for (int i = 0; i < n_pz; i++) {
+            Pieza *p = &pz[i];
+            if (p->tipo != t) continue;
+            p->m = strcmp(p->nom, "principal") ? mon_llamado(p->nom, -1) : mon_llamado(t == P_BARRA ? cfg.barra : cfg.dock, mprim);
+            for (int j = 0; j < i; j++) if (pz[j].tipo == t && pz[j].m == p->m && pz[j].lado == p->lado) p->m = -1;      /* ya hay una igual ahi */
+            if (p->m >= 0) hay = 1;
+            if (!una) una = p;
+        }
+        if (una && !hay) una->m = mprim;
+    }
+}
+
+static Pieza *nueva_pieza(int tipo, int lado, const char *nom)
+{
+    if (n_pz >= MAXPZ) return NULL;
+    Pieza *p = &pz[n_pz++];
+    memset(p, 0, sizeof *p);
+    p->tipo = tipo; p->lado = lado; p->hover = p->orilla = -1; p->m = -1;
+    snprintf(p->nom, sizeof p->nom, "%.39s", nom);
+    return p;
+}
+
+static void piezas_de_fabrica(void) { n_pz = 0; nueva_pieza(P_BARRA, ARR, "principal"); nueva_pieza(P_DOCK, ABA, "principal"); }
+
+static const struct { const char *n; int l; } LADOS[4] = { { "arriba", ARR }, { "abajo", ABA }, { "izquierda", IZQ }, { "derecha", DER } };
+
+static void lee_piezas(void)
+{
+    char l[200], t[20], m[40], s[20], x[20];
+    n_pz = 0;
+    FILE *f = abre_config("piezas");
+    while (f && fgets(l, sizeof l, f)) {
+        x[0] = 0;
+        if (l[0] == '#' || sscanf(l, "%19s %39s %19s %19s", t, m, s, x) < 3) continue;
+        for (int k = 0; k < 4; k++) if (!strcmp(s, LADOS[k].n)) {
+            Pieza *p = nueva_pieza(!strcmp(t, "dock") ? P_DOCK : P_BARRA, LADOS[k].l, m);
+            if (p) p->rollo = p->tipo == P_DOCK && !strcmp(x, "enrollado");
+        }
+    }
+    if (f) fclose(f);
+    if (n_pz) return;
+    piezas_de_fabrica();
+    if ((f = abre_config("dock-enrollado"))) { pz[1].rollo = 1; fclose(f); }        /* asi se guardaba hasta la 0.6 */
+}
+
+static void guarda_piezas(void)
+{
+    const char *h = getenv("HOME"), *x = getenv("CWM_CONFIG"); char p[600], d[560];
+    if (x) snprintf(d, sizeof d, "%.500s", x); else snprintf(d, sizeof d, "%.500s/.config/cwm", h ? h : "");
+    char m[620]; snprintf(m, sizeof m, "mkdir -p '%s'", d);
+    if (access(d, X_OK) && strchr(d, '\'') == NULL && system(m)) { /* si no se pudo, no pasa nada: solo no se recuerda */ }
+    snprintf(p, sizeof p, "%s/piezas", d);
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    fputs("# lo escribe el modo editor de CWM: que, en que pantalla y en que orilla\n", f);
+    for (int i = 0; i < n_pz; i++) for (int k = 0; k < 4; k++) if (LADOS[k].l == pz[i].lado)
+        fprintf(f, "%s %s %s%s\n", pz[i].tipo == P_DOCK ? "dock" : "barra", pz[i].nom, LADOS[k].n, pz[i].rollo ? " enrollado" : "");
+    fclose(f);
+}
+
+/* ---------------------------------------------------------------- barra */
+static void caja(Drawable d, int x, int y, int w, int h, int fuerza)          /* rectangulo translucido del color de la letra */
+{
+    unsigned a = (unsigned)fuerza * 0x101; Picture p = pic_de(d);
+    #define CAN(s) (unsigned short)((BU.fg >> s & 255) * a / 255)
+    XRenderColor c = { CAN(16), CAN(8), CAN(0), (unsigned short)a };
+    #undef CAN
+    XRenderFillRectangle(dpy, PictOpOver, p, &c, x + 1, y, (unsigned)(w - 2), 1); XRenderFillRectangle(dpy, PictOpOver, p, &c, x + 1, y + h - 1, (unsigned)(w - 2), 1);
+    XRenderFillRectangle(dpy, PictOpOver, p, &c, x, y + 1, (unsigned)w, (unsigned)(h - 2));
+    XRenderFreePicture(dpy, p);
+}
+
+static void marcas(Pieza *p, Drawable d, int w, int h);
+
+static void draw_barra_1(Pieza *p)
 {
     static const char *dia[] = { "dom", "lun", "mar", "mié", "jue", "vie", "sáb" };
     static const char *mes[] = { "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic" };
-    if (!barra) return;
-    int w = mon[mbarra].w, h = T.barra_h, x = 8;
-    char r[64]; time_t t = time(NULL); struct tm *m = localtime(&t);
-    snprintf(r, sizeof r, "%s %d %s  %02d:%02d", dia[m->tm_wday], m->tm_mday, mes[m->tm_mon], m->tm_hour, m->tm_min);
-    Pixmap pm = XCreatePixmap(dpy, barra, w, h, depth);
-    fill_tile(pm, &T.barra_i, T.barra_bg, 0, 0, w, h);
-    put_pic(pm, &T.logo, x, (h - T.logo.h) / 2);
-    x += T.logo.w + 6;
-    x += texto(pm, fontb, T.barra_text, x, 0, h, "CarlOS", 0, 0) + 12;
-    barra_x[0] = x;
-    int rx = w - 40 - ancho(font, r, (int)strlen(r));
-    if (T.poder.p) put_pic(pm, &T.poder, w - 27, (h - T.poder.h) / 2);
-    else texto(pm, fontb, T.barra_text, w - 27, 0, h, "X", 0, 0);
-    if (focused) x += texto(pm, font, T.barra_text, x + 6, 0, h, focused->name, rx - x - 40, 0) + 12;
-    barra_x[1] = x; barra_x[2] = rx;
-    texto(pm, font, T.barra_text, rx, 0, h, r, 0, 0);
-    XCopyArea(dpy, pm, barra, gc, 0, 0, w, h, 0, 0);
+    int v = parada(p), w = p->r.w, h = p->r.h, x = 8, largo = v ? h : w;
+    char r[64], hora[16]; time_t t = time(NULL); struct tm *m = localtime(&t);
+    snprintf(hora, sizeof hora, "%02d:%02d", m->tm_hour, m->tm_min);
+    Pixmap pm = XCreatePixmap(dpy, p->w, (unsigned)w, (unsigned)h, depth);
+    int suyo = BU.bg != T.barra_bg || BU.i.pm;
+    if (v) fill_tile(pm, suyo ? &BU.v : &T.barra_v, BU.bg, 0, 0, w, h); else fill_tile(pm, suyo ? &BU.i : &T.barra_i, BU.bg, 0, 0, w, h);
+    if (v) {
+        put_pic(pm, &T.logo, (w - T.logo.w) / 2, 6);
+        p->z_menu = 6 + T.logo.h + 8; p->z_poder = h - 30; p->z_fin = h - 72;
+        if (T.poder.p) put_pic(pm, &T.poder, (w - T.poder.w) / 2, h - 25); else texto(pm, fontb, BU.fg, 0, h - 28, 22, "X", w, 1);
+        snprintf(r, sizeof r, "%d %s", m->tm_mday, mes[m->tm_mon]);
+        texto(pm, fontb, BU.fg, 0, h - 68, 18, hora, w, 1); texto(pm, font, BU.fg, 0, h - 51, 16, r, w, 1);
+    } else {
+        put_pic(pm, &T.logo, x, (h - T.logo.h) / 2);
+        x += T.logo.w + 6;
+        x += texto(pm, fontb, BU.fg, x, 0, h, "CarlOS", 0, 0) + 12;
+        p->z_menu = x; p->z_poder = w - 34;
+        snprintf(r, sizeof r, "%s %d %s  %s", dia[m->tm_wday], m->tm_mday, mes[m->tm_mon], hora);
+        if (w < 700) snprintf(r, sizeof r, "%s", hora);
+        p->z_fin = w - 40 - ancho(font, r, (int)strlen(r));
+        if (T.poder.p) put_pic(pm, &T.poder, w - 27, (h - T.poder.h) / 2); else texto(pm, fontb, BU.fg, w - 27, 0, h, "X", 0, 0);
+        texto(pm, font, BU.fg, p->z_fin, 0, h, r, 0, 0);
+    }
+    /* un rectangulo por ventana, en el orden en que se abrieron */
+    Client *l[MAXTAR]; int n = 0, hay = 0, esp = p->z_fin - 10 - p->z_menu, paso;
+    for (Client *c = clients; c; c = c->next) hay++;
+    paso = v ? 34 : hay ? esp / hay : 0;
+    if (!v) paso = paso > 190 ? 190 : paso < 30 ? 30 : paso;
+    int caben = esp / paso; if (caben > MAXTAR) caben = MAXTAR; if (caben < 0) caben = 0;
+    int k = hay;
+    for (Client *c = clients; c; c = c->next) if (--k < caben) { l[k] = c; if (!n) n = k + 1; }
+    p->nt = n; p->paso = paso;
+    for (int i = 0; i < n; i++) {
+        Client *c = l[i]; int a = p->z_menu + i * paso, on = c == focused && !c->iconic;
+        p->t[i] = c;
+        int bx = v ? 5 : a, by = v ? a : 3, bw = v ? w - 10 : paso - 4, bh = v ? paso - 4 : h - 6;
+        caja(pm, bx, by, bw, bh, on ? 84 : i == p->hover ? 58 : c->iconic ? 14 : 34);
+        if (on) { if (v) rellena(pm, BU.fg, p->lado == IZQ ? 1 : w - 3, by + 3, 2, bh - 6); else rellena(pm, BU.fg, bx + 3, p->lado == ARR ? h - 2 : 0, bw - 6, 2); }
+        Pic *ic = c->mini.p ? &c->mini : &T.app_m;
+        if (v || bw < 50) put_pic(pm, ic, bx + (bw - ic->w) / 2, by + (bh - ic->h) / 2);
+        else {
+            put_pic(pm, ic, bx + 6 + (16 - ic->w) / 2, by + (bh - ic->h) / 2);
+            texto(pm, on ? fontb : font, c->iconic ? hacia(BU.fg, BU.bg, .4) : BU.fg, bx + 27, 0, h, c->name, bw - 33, 0);
+        }
+    }
+    (void)largo;
+    if (editando) marcas(p, pm, w, h);
+    XCopyArea(dpy, pm, p->w, gc, 0, 0, (unsigned)w, (unsigned)h, 0, 0);
     XFreePixmap(dpy, pm);
 }
+
+static void draw_barra(void) { for (int i = 0; i < n_pz; i++) if (pz[i].tipo == P_BARRA && pz[i].m >= 0 && pz[i].w) draw_barra_1(&pz[i]); }
 
 /* ---------------------------------------------------------------- dock */
 static void pon_lanzador(const char *label, const char *icono, const char *cmd)
@@ -884,8 +1092,8 @@ static void pon_lanzador(const char *label, const char *icono, const char *cmd)
 static void load_dock(void)
 {
     static const char *def[][3] = {
-        { "Terminal", "terminal", "lxterminal xterm urxvt st" },
-        { "Archivos", "archivos", "pcmanfm pcmanfm-qt thunar nautilus" },
+        { "Terminal", "terminal", "cterminal lxterminal xterm urxvt st" },
+        { "Archivos", "archivos", "cfilem pcmanfm pcmanfm-qt thunar nautilus" },
         { "Internet", "web", "firefox firefox-esr chromium midori falkon netsurf-gtk3" },
         { "Editor", "editor", "mousepad xed leafpad l3afpad geany" } };
     char line[400], cmd[256];
@@ -920,127 +1128,178 @@ static void rollito(Drawable d, int x, int y, int w, int h, int parado)
     }
 }
 
-static void draw_dock(void)
+/* En un dock, "x" siempre es a lo largo de la orilla y "alto" lo que asoma de ella, este parado o acostado */
+static Rect dock_rect(const Pieza *p)
 {
-    if (!dock || !n_dock) return;
-    if (dock_rollo) {
-        if (!dock_pest) return;
-        rollito(dock, 0, 0, PEST_W, PEST_H + 6, 0);
-        for (int i = 0; i < 5; i++) { rellena(dock, T.barra_text, PEST_W / 2 - 1 - i, 4 + i, 2, 2); rellena(dock, T.barra_text, PEST_W / 2 - 1 + i, 4 + i, 2, 2); }     /* flechita hacia arriba */
+    Rect r = p->r; int v = p->vis, a = p->alto;
+    if (parada(p)) return (Rect){ p->lado == IZQ ? r.x : r.x + r.w - a, r.y + (r.h - v) / 2, a, v };
+    return (Rect){ r.x + (r.w - v) / 2, p->lado == ARR ? r.y : r.y + r.h - a, v, a };
+}
+
+static void draw_dock_1(Pieza *p)
+{
+    if (!p->n) return;
+    Window dock = p->w; int v = parada(p), g = T.dock_h;
+    if (p->rollo) {
+        if (!p->pest) return;
+        if (v) rollito(dock, p->lado == IZQ ? -6 : 0, 0, PEST_H + 6, PEST_W, 1); else rollito(dock, 0, p->lado == ARR ? -6 : 0, PEST_W, PEST_H + 6, 0);
+        for (int i = 0; i < 5; i++) for (int s = -1; s <= 1; s += 2) {              /* flechita hacia adentro */
+            int a = PEST_W / 2 - 1 + s * i, q = p->lado & (ABA | DER) ? 4 + i : PEST_H - 6 - i;
+            if (v) rellena(dock, T.barra_text, q, a, 2, 2); else rellena(dock, T.barra_text, a, q, 2, 2);
+        }
         return;
     }
-    int h = T.dock_h, iy = (h - ICONO) / 2 - 2;
-    Pixmap pm = XCreatePixmap(dpy, dock, dock_w, h, depth);
-    fill_tile(pm, &T.dock_i, T.dock_bg, 0, 0, dock_w, h);
-    for (int i = 0; i < n_dock; i++) {
-        DockItem *d = &dock_it[i];
-        if (!d->l && !d->c) { rellena(pm, T.dock_borde, d->x + 5, 12, 1, h - 24); continue; }
-        if (i == dock_hover) {
-            Picture p = pic_de(pm); XRenderColor bl = { 0x7000, 0x7000, 0x7000, 0x7000 };
-            XRenderFillRectangle(dpy, PictOpOver, p, &bl, d->x - 3, iy - 3, ICONO + 6, ICONO + 6);
-            XRenderFreePicture(dpy, p);
+    int W = v ? g : p->largo, H = v ? p->largo : g, q = (g - ICONO) / 2 + (p->lado & (ABA | DER) ? -2 : 2);
+    Pixmap pm = XCreatePixmap(dpy, dock, (unsigned)W, (unsigned)H, depth);
+    fill_tile(pm, v ? &T.dock_v : &T.dock_i, T.dock_bg, 0, 0, W, H);
+    for (int i = 0; i < p->n; i++) {
+        DockItem *d = &p->it[i]; int ix = v ? q : d->x, iy = v ? d->x : q;
+        if (!d->l && !d->c) { if (v) rellena(pm, T.dock_borde, 12, d->x + 5, g - 24, 1); else rellena(pm, T.dock_borde, d->x + 5, 12, 1, g - 24); continue; }
+        if (i == p->hover) {
+            Picture pc = pic_de(pm); XRenderColor bl = { 0x7000, 0x7000, 0x7000, 0x7000 };
+            XRenderFillRectangle(dpy, PictOpOver, pc, &bl, ix - 3, iy - 3, ICONO + 6, ICONO + 6);
+            XRenderFreePicture(dpy, pc);
         }
         Pic *ic = d->l ? &d->l->icon : &d->c->icon;
         if (!ic->p) ic = &T.app;
-        if (ic->p) put_pic(pm, ic, d->x + (ICONO - ic->w) / 2, iy + (ICONO - ic->h) / 2);
+        if (ic->p) put_pic(pm, ic, ix + (ICONO - ic->w) / 2, iy + (ICONO - ic->h) / 2);
         else {                                                  /* sin tema: la inicial */
             char s[8] = ""; const char *t = d->l ? d->l->label : d->c->name;
             s[0] = (unsigned char)t[0] < 128 ? t[0] : '?';
-            rellena(pm, T.menu_sel, d->x, iy, ICONO, ICONO);
-            texto(pm, fontb, T.menu_seltext, d->x, iy, ICONO, s, ICONO, 1);
+            rellena(pm, T.menu_sel, ix, iy, ICONO, ICONO);
+            texto(pm, fontb, T.menu_seltext, ix, iy, ICONO, s, ICONO, 1);
         }
-        if (d->l && ventana_de(d->l)) {
+        if (d->l && ventana_de(d->l)) {                         /* bolita del lado de la orilla: esta abierto */
+            int c = d->x + ICONO / 2 - 3, o = p->lado & (ABA | DER) ? g - 9 : 3;
             XSetForeground(dpy, gc, T.act_bg);
-            XFillArc(dpy, pm, gc, d->x + ICONO / 2 - 3, h - 9, 6, 6, 0, 360 * 64);
+            XFillArc(dpy, pm, gc, v ? o : c, v ? c : o, 6, 6, 0, 360 * 64);
         }
     }
-    int v = dock_vis, x0 = (dock_w - v) / 2;                    /* se ve solo el pedazo desenrollado */
-    XCopyArea(dpy, pm, dock, gc, x0, 0, v, h, 0, 0);
-    rellena(dock, T.dock_borde, 0, 0, v, 1);
-    rollito(dock, 0, 0, ROLLO, h, 1); rollito(dock, v - ROLLO, 0, ROLLO, h, 1);
+    int vi = p->vis, x0 = (p->largo - vi) / 2, saca = p->lado & (ARR | IZQ) ? g - p->alto : 0;          /* se ve solo el pedazo desenrollado */
+    if (v) {
+        XCopyArea(dpy, pm, dock, gc, 0, x0, (unsigned)g, (unsigned)vi, -saca, 0);
+        rellena(dock, T.dock_borde, p->lado == IZQ ? g - 1 - saca : 0, 0, 1, vi);
+        rollito(dock, -saca, 0, g, ROLLO, 0); rollito(dock, -saca, vi - ROLLO, g, ROLLO, 0);
+    } else {
+        XCopyArea(dpy, pm, dock, gc, x0, 0, (unsigned)vi, (unsigned)g, 0, -saca);
+        rellena(dock, T.dock_borde, 0, p->lado == ARR ? g - 1 - saca : 0, vi, 1);
+        rollito(dock, 0, -saca, ROLLO, g, 1); rollito(dock, vi - ROLLO, -saca, ROLLO, g, 1);
+    }
     XFreePixmap(dpy, pm);
+    if (editando) marcas(p, dock, W, H);
 }
 
-/* le da a la ventana del dock el ancho v y lo que asoma de la orilla, con las esquinas de arriba redondeadas */
-static void dock_mide(int v, int alto)
+static void draw_dock(void) { for (int i = 0; i < n_pz; i++) if (pz[i].tipo == P_DOCK && pz[i].m >= 0 && pz[i].w) draw_dock_1(&pz[i]); }
+
+/* le da a la ventana del dock el largo v y lo que asoma de la orilla, con las esquinas de adentro redondeadas */
+static void dock_mide(Pieza *p, int v, int alto)
 {
     int r = 5;
     if (alto < 1) alto = 1;
-    dock_vis = v; dock_alto = alto;
-    XMoveResizeWindow(dpy, dock, mon[mdock].x + (mon[mdock].w - v) / 2, mon[mdock].y + mon[mdock].h - alto, (unsigned)v, (unsigned)alto);
-    Pixmap m = XCreatePixmap(dpy, dock, (unsigned)v, (unsigned)alto, 1);
+    p->vis = v; p->alto = alto;
+    Rect q = dock_rect(p);
+    XMoveResizeWindow(dpy, p->w, q.x, q.y, (unsigned)q.w, (unsigned)q.h);
+    Pixmap m = XCreatePixmap(dpy, p->w, (unsigned)q.w, (unsigned)q.h, 1);
     GC g = XCreateGC(dpy, m, 0, NULL);
-    XSetForeground(dpy, g, 0); XFillRectangle(dpy, m, g, 0, 0, v, alto);
+    XSetForeground(dpy, g, 0); XFillRectangle(dpy, m, g, 0, 0, (unsigned)q.w, (unsigned)q.h);
     XSetForeground(dpy, g, 1);
-    XFillArc(dpy, m, g, 0, 0, 2 * r, 2 * r, 0, 360 * 64); XFillArc(dpy, m, g, v - 2 * r - 1, 0, 2 * r, 2 * r, 0, 360 * 64);
-    XFillRectangle(dpy, m, g, r, 0, v - 2 * r, r + 1); XFillRectangle(dpy, m, g, 0, r, v, alto);
-    XShapeCombineMask(dpy, dock, ShapeBounding, 0, 0, m, ShapeSet);
+    int x = p->lado == IZQ ? -9 : 0, y = p->lado == ARR ? -9 : 0, w = q.w + (p->lado & (IZQ | DER) ? 9 : 0), h = q.h + (p->lado & (ARR | ABA) ? 9 : 0);
+    XFillRectangle(dpy, m, g, x + r, y, (unsigned)(w - 2 * r), (unsigned)h);
+    if (h > 2 * r) XFillRectangle(dpy, m, g, x, y + r, (unsigned)w, (unsigned)(h - 2 * r));
+    for (int k = 0; k < 4; k++) XFillArc(dpy, m, g, k & 1 ? x + w - 2 * r - 1 : x, k & 2 ? y + h - 2 * r - 1 : y, 2 * r, 2 * r, 0, 360 * 64);
+    XShapeCombineMask(dpy, p->w, ShapeBounding, 0, 0, m, ShapeSet);
     XFreeGC(dpy, g); XFreePixmap(dpy, m);
+}
+
+static void build_dock_1(Pieza *p)
+{
+    int x = 18, min = 0, v = parada(p), tope = (v ? p->r.h : p->r.w) - 80;
+    p->n = 0;
+    for (int i = 0; i < n_lanz && x < tope; i++) { p->it[p->n++] = (DockItem){ x, &lanz[i], NULL }; x += ICONO + 12; }
+    for (Client *c = clients; c && p->n < MAXDOCK - 1 && x < tope; c = c->next) if (c->iconic) {
+        if (!min++ && p->n) { p->it[p->n++] = (DockItem){ x, NULL, NULL }; x += 16; }
+        p->it[p->n++] = (DockItem){ x, NULL, c }; x += ICONO + 12;
+    }
+    p->largo = x + 6; p->hover = -1;
+    if (!p->n) { XUnmapWindow(dpy, p->w); XUnmapWindow(dpy, p->sensor); return; }
+    int era = p->vis, a = p->alto; p->vis = p->largo; p->alto = 3;
+    Rect s = dock_rect(p); p->vis = era; p->alto = a;
+    XMoveResizeWindow(dpy, p->sensor, s.x, s.y, (unsigned)s.w, (unsigned)s.h);
+    if (p->rollo) {
+        if (!p->pest) XUnmapWindow(dpy, p->w); else dock_mide(p, PEST_W, PEST_H);
+        XMapRaised(dpy, p->sensor);
+        return;
+    }
+    XUnmapWindow(dpy, p->sensor);
+    dock_mide(p, p->largo, T.dock_h);
+    XMapWindow(dpy, p->w);
+    draw_dock_1(p);
 }
 
 static void build_dock(void)
 {
-    if (!dock) return;
-    int x = 18, min = 0;
-    n_dock = 0;
-    for (int i = 0; i < n_lanz; i++) { dock_it[n_dock++] = (DockItem){ x, &lanz[i], NULL }; x += ICONO + 12; }
-    for (Client *c = clients; c && n_dock < MAXDOCK - 1 && x < mon[mdock].w - 80; c = c->next) if (c->iconic) {
-        if (!min++ && n_dock) { dock_it[n_dock++] = (DockItem){ x, NULL, NULL }; x += 16; }
-        dock_it[n_dock++] = (DockItem){ x, NULL, c }; x += ICONO + 12;
-    }
-    dock_w = x + 6; dock_hover = -1;
-    XUnmapWindow(dpy, tip);
-    if (!n_dock) { XUnmapWindow(dpy, dock); XUnmapWindow(dpy, sensor); return; }
-    XMoveResizeWindow(dpy, sensor, mon[mdock].x + (mon[mdock].w - dock_w) / 2, mon[mdock].y + mon[mdock].h - 3, (unsigned)dock_w, 3);
-    if (dock_rollo) {
-        if (!dock_pest) XUnmapWindow(dpy, dock); else dock_mide(PEST_W, PEST_H);
-        XMapRaised(dpy, sensor);
-        return;
-    }
-    XUnmapWindow(dpy, sensor);
-    dock_mide(dock_w, T.dock_h);
-    XMapWindow(dpy, dock);
-    draw_dock();
+    XUnmapWindow(dpy, tip); tip_txt[0] = 0;
+    for (int i = 0; i < n_pz; i++) if (pz[i].tipo == P_DOCK && pz[i].m >= 0 && pz[i].w) build_dock_1(&pz[i]);
+    draw_barra();
 }
 
 static void draw_tip(void)
 {
-    if (dock_hover < 0) return;
-    DockItem *d = &dock_it[dock_hover];
-    const char *t = d->l ? d->l->label : d->c->name;
-    int w = ancho(font, t, (int)strlen(t)); if (w > 300) w = 300;
+    int w = ancho(font, tip_txt, (int)strlen(tip_txt)); if (w > 300) w = 300;
+    if (!tip_txt[0]) return;
     rellena(tip, T.menu_bg, 0, 0, w + 20, 22);
-    texto(tip, font, T.menu_text, 10, 0, 22, t, 300, 0);
+    texto(tip, font, T.menu_text, 10, 0, 22, tip_txt, 300, 0);
 }
 
-static void hover(int x)
+/* letrero junto a una pieza, a la altura "a" de su orilla */
+static void pon_tip(Pieza *p, int a, const char *t)
 {
-    int n = -1;
-    static int orilla = -1;
-    if (dock_rollo) { orilla = -1; return; }
-    int o = x >= 0 && (x < ROLLO || x >= dock_vis - ROLLO);
-    if (o != orilla) { orilla = o; XDefineCursor(dpy, dock, o ? cur_rollo : cur_norm); }
-    for (int i = 0; i < n_dock; i++) if ((dock_it[i].l || dock_it[i].c) && x >= dock_it[i].x - 4 && x < dock_it[i].x + ICONO + 4) n = i;
-    if (n == dock_hover) return;
-    dock_hover = n;
-    draw_dock();
-    if (n < 0) { XUnmapWindow(dpy, tip); return; }
-    const char *t = dock_it[n].l ? dock_it[n].l->label : dock_it[n].c->name;
-    int w = ancho(font, t, (int)strlen(t)); if (w > 300) w = 300;
-    int tx = mon[mdock].x + (mon[mdock].w - dock_w) / 2 + dock_it[n].x + ICONO / 2 - w / 2 - 10;
-    XMoveResizeWindow(dpy, tip, tx < 0 ? 0 : tx, mon[mdock].y + mon[mdock].h - T.dock_h - 30, w + 20, 22);
+    snprintf(tip_txt, sizeof tip_txt, "%s", t ? t : "");
+    if (!tip_txt[0]) { XUnmapWindow(dpy, tip); return; }
+    int w = ancho(font, tip_txt, (int)strlen(tip_txt)); if (w > 300) w = 300;
+    w += 20;
+    int x = parada(p) ? p->lado == IZQ ? p->r.x + p->r.w + 6 : p->r.x - w - 8 : a - w / 2;
+    int y = parada(p) ? a - 11 : p->lado == ARR ? p->r.y + p->r.h + 6 : p->r.y - 30;
+    Mon m = mon[p->m];
+    if (x + w + 2 > m.x + m.w) x = m.x + m.w - w - 2;
+    if (x < m.x) x = m.x;
+    XMoveResizeWindow(dpy, tip, x, y, (unsigned)w, 22);
     XMapRaised(dpy, tip);
     draw_tip();
 }
 
-static int dock_arrastra(XButtonEvent *b, int en_icono);
-static void clic_dock(XButtonEvent *b)
+static void hover(Pieza *p, int x)
 {
-    if (dock_rollo || b->x < ROLLO || b->x >= dock_vis - ROLLO) { if (b->button == Button1) dock_arrastra(b, 0); return; }
-    hover(b->x);
-    if (dock_hover < 0) { if (b->button == Button1) dock_arrastra(b, 0); return; }
-    DockItem d = dock_it[dock_hover];
-    if (b->button == Button1 && dock_arrastra(b, 1)) return;     /* desde un icono tambien se puede jalar */
+    int n = -1;
+    if (p->tipo == P_BARRA) {
+        if (x >= p->z_menu && p->paso > 0 && (x - p->z_menu) / p->paso < p->nt) n = (x - p->z_menu) / p->paso;
+        if (n == p->hover) return;
+        p->hover = n;
+        draw_barra_1(p);
+        if (parada(p) || p->paso < 110) pon_tip(p, (parada(p) ? p->r.y : p->r.x) + p->z_menu + n * p->paso + p->paso / 2, n < 0 ? NULL : p->t[n]->name);
+        return;
+    }
+    if (p->rollo) { p->orilla = -1; return; }
+    int o = x >= 0 && (x < ROLLO || x >= p->vis - ROLLO);
+    if (o != p->orilla) { p->orilla = o; XDefineCursor(dpy, p->w, o ? cur_rollo[parada(p)] : cur_norm); }
+    for (int i = 0; i < p->n; i++) if ((p->it[i].l || p->it[i].c) && x >= p->it[i].x - 4 && x < p->it[i].x + ICONO + 4) n = i;
+    if (n == p->hover) return;
+    p->hover = n;
+    draw_dock_1(p);
+    Rect r = dock_rect(p);
+    pon_tip(p, n < 0 ? 0 : (parada(p) ? r.y : r.x) + p->it[n].x + ICONO / 2, n < 0 ? NULL : p->it[n].l ? p->it[n].l->label : p->it[n].c->name);
+}
+
+static int dock_arrastra(Pieza *p, XButtonEvent *b, int en_icono);
+static void menu_pieza(Pieza *p, int x, int y);
+static void clic_dock(Pieza *p, XButtonEvent *b)
+{
+    int x = parada(p) ? b->y : b->x;
+    if (p->rollo || x < ROLLO || x >= p->vis - ROLLO) { if (b->button == Button1) dock_arrastra(p, b, 0); else if (b->button == Button3) menu_pieza(p, b->x_root, b->y_root); return; }
+    hover(p, x);
+    if (p->hover < 0) { if (b->button == Button1) dock_arrastra(p, b, 0); else if (b->button == Button3) menu_pieza(p, b->x_root, b->y_root); return; }
+    DockItem d = p->it[p->hover];
+    if (b->button == Button1 && dock_arrastra(p, b, 1)) return;  /* desde un icono tambien se puede jalar */
     Client *c = d.l ? ventana_de(d.l) : d.c;
     if (c && b->button == Button1) muestra(c);
     else if (d.l) spawn(d.l->cmd);                              /* clic de en medio o derecho = otra ventana */
@@ -1051,8 +1310,8 @@ static void expose(XEvent *e)
 {
     Window w = e->xexpose.window; Client *c;
     if (e->xexpose.count) return;
-    if (w == barra) draw_barra();
-    else if (w == dock) draw_dock();
+    Pieza *p = pieza_de(w, NULL);
+    if (p) { if (p->tipo == P_BARRA) draw_barra_1(p); else draw_dock_1(p); }
     else if (w == tip) draw_tip();
     else if ((c = by_frame(w))) draw_frame(c);
 }
@@ -1142,93 +1401,85 @@ static void pon_cursor(Client *c, int z)
 static void reacomoda_ventanas(void);
 static void pon_area(void);
 
-static void dock_guarda(void)
+static void dock_anima(Pieza *p, int v, int alto)
 {
-    const char *h = getenv("HOME"), *x = getenv("CWM_CONFIG"); char p[600], d[560];
-    if (x) snprintf(d, sizeof d, "%.500s", x); else snprintf(d, sizeof d, "%.500s/.config/cwm", h ? h : "");
-    snprintf(p, sizeof p, "%s/dock-enrollado", d);
-    if (!dock_rollo) { unlink(p); return; }
-    char m[620]; snprintf(m, sizeof m, "mkdir -p '%s'", d);
-    if (access(d, X_OK) && strchr(d, '\'') == NULL && system(m)) { /* si no se pudo, no pasa nada: solo no se recuerda */ }
-    FILE *f = fopen(p, "w");
-    if (f) fclose(f);
-}
-
-static void dock_anima(int v, int alto)
-{
-    int v0 = dock_vis, a0 = dock_alto, n = 8;
+    int v0 = p->vis, a0 = p->alto, n = 8;
     for (int i = 1; i <= n; i++) {
         int k = n - i;
-        dock_mide(v + (v0 - v) * k * k / (n * n), alto + (a0 - alto) * k * k / (n * n));
-        draw_dock(); XSync(dpy, False);
+        dock_mide(p, v + (v0 - v) * k * k / (n * n), alto + (a0 - alto) * k * k / (n * n));
+        draw_dock_1(p); XSync(dpy, False);
         usleep(14000);
     }
 }
 
+static Cursor cur_adentro(Pieza *p) { return cur_pest[p->lado == ABA ? 0 : p->lado == ARR ? 1 : p->lado == IZQ ? 2 : 3]; }
+
 /* escondido: queda un sensor invisible en la orilla; al tocarlo sale la pestana */
-static void pestana(int si)
+static void pestana(Pieza *p, int si)
 {
-    pest_hasta = 0;
-    if (!dock_rollo || si == dock_pest) return;
-    dock_pest = si;
+    p->pest_hasta = 0;
+    if (!p->rollo || si == p->pest) return;
+    p->pest = si;
     if (si) {
-        dock_mide(PEST_W, 3); XMapRaised(dpy, dock);
-        XDefineCursor(dpy, dock, cur_pest);
-        for (int a = 3; a <= PEST_H; a += 3) { dock_mide(PEST_W, a > PEST_H - 3 ? PEST_H : a); draw_dock(); XSync(dpy, False); usleep(12000); }
-    } else XUnmapWindow(dpy, dock);
+        dock_mide(p, PEST_W, 3); XMapRaised(dpy, p->w);
+        XDefineCursor(dpy, p->w, cur_adentro(p));
+        for (int a = 3; a <= PEST_H; a += 3) { dock_mide(p, PEST_W, a > PEST_H - 3 ? PEST_H : a); draw_dock_1(p); XSync(dpy, False); usleep(12000); }
+    } else XUnmapWindow(dpy, p->w);
 }
 
-static void dock_pon(int esconde)
+static void dock_pon(Pieza *p, int esconde)
 {
-    int cambia = dock_rollo != esconde;
-    XUnmapWindow(dpy, tip); dock_hover = -1;
-    dock_rollo = dock_pest = 0;                                 /* mientras se mueve se dibuja completo */
+    int cambia = p->rollo != esconde;
+    pon_tip(p, 0, NULL); p->hover = -1;
+    p->rollo = p->pest = 0;                                     /* mientras se mueve se dibuja completo */
     if (esconde) {
-        if (dock_alto > T.dock_h - 4 && dock_vis < dock_w) dock_anima(PEST_W + 1, T.dock_h);     /* lo enrollaron de lado */
-        dock_anima(dock_vis, 1);
-        dock_rollo = 1;
-        XUnmapWindow(dpy, dock);
-        XMapRaised(dpy, sensor);
+        if (p->alto > T.dock_h - 4 && p->vis < p->largo) dock_anima(p, PEST_W + 1, T.dock_h);     /* lo enrollaron de lado */
+        dock_anima(p, p->vis, 1);
+        p->rollo = 1;
+        XUnmapWindow(dpy, p->w);
+        XMapRaised(dpy, p->sensor);
     } else {
-        XUnmapWindow(dpy, sensor);
-        dock_anima(dock_w, T.dock_h);
-        XDefineCursor(dpy, dock, cur_norm);
+        XUnmapWindow(dpy, p->sensor);
+        dock_anima(p, p->largo, T.dock_h);
+        XDefineCursor(dpy, p->w, cur_norm);
     }
-    if (cambia) { dock_guarda(); pon_area(); reacomoda_ventanas(); }
+    if (cambia) { guarda_piezas(); coloca(); pon_area(); build_dock(); reacomoda_ventanas(); }
 }
 
-/* abierto: jalar una orilla hacia adentro lo enrolla, y jalarlo hacia abajo lo esconde.
- * escondido: la pestana se jala hacia arriba (o un clic) */
-static int dock_arrastra(XButtonEvent *b, int en_icono)          /* 1 = lo movieron, 0 = fue un clic */
+/* abierto: jalar una punta hacia el centro lo enrolla, y jalarlo hacia su orilla lo esconde.
+ * escondido: la pestana se jala hacia adentro (o un clic) */
+static int dock_arrastra(Pieza *p, XButtonEvent *b, int en_icono)          /* 1 = lo movieron, 0 = fue un clic */
 {
-    int era = dock_rollo, cx = mon[mdock].x + mon[mdock].w / 2, eje = 0, lado = b->x_root < cx ? -1 : 1, rx = b->x_root, ry = b->y_root;
-    int orilla = b->x < ROLLO || b->x >= dock_vis - ROLLO, dh = T.dock_h;
-    if (!grab_ptr(en_icono ? cur_norm : orilla && !era ? cur_rollo : cur_pest)) return 0;
-    if (!en_icono) { XUnmapWindow(dpy, tip); dock_hover = -1; }
+    int vt = parada(p), era = p->rollo, eje = 0, dh = T.dock_h, bx = vt ? b->y : b->x;
+    int cx = vt ? p->r.y + p->r.h / 2 : p->r.x + p->r.w / 2, lado = (vt ? b->y_root : b->x_root) < cx ? -1 : 1, rx = b->x_root, ry = b->y_root;
+    int orilla = bx < ROLLO || bx >= p->vis - ROLLO, fuera = p->lado & (ABA | DER) ? 1 : -1;
+    if (!grab_ptr(en_icono ? cur_norm : orilla && !era ? cur_rollo[vt] : cur_adentro(p))) return 0;
+    if (!en_icono) { pon_tip(p, 0, NULL); p->hover = -1; }
     XEvent e;
     while (arrastra(&e)) {
-        int dx = (e.xmotion.x_root - rx) * lado, dy = e.xmotion.y_root - ry;
+        int mx = e.xmotion.x_root - rx, my = e.xmotion.y_root - ry;
+        int dx = (vt ? my : mx) * lado, dy = (vt ? mx : my) * fuera;        /* dy > 0 = hacia la orilla de la pantalla */
         if (!eje) {
             if (en_icono ? dy < 12 : abs(dx) < 4 && abs(dy) < 4) continue;
             eje = era || !orilla || abs(dy) > abs(dx) ? 2 : 1;
         }
-        dock_rollo = 0;
-        XUnmapWindow(dpy, tip);
-        int v = dock_w, a = dh;
-        if (eje == 1) { v = dock_w + 2 * dx; v = v > dock_w ? dock_w : v < PEST_W + 1 ? PEST_W + 1 : v; }
+        p->rollo = 0;
+        pon_tip(p, 0, NULL);
+        int v = p->largo, a = dh;
+        if (eje == 1) { v = p->largo + 2 * dx; v = v > p->largo ? p->largo : v < PEST_W + 1 ? PEST_W + 1 : v; }
         else if (era) {
             a = PEST_H - dy; a = a > dh ? dh : a < 6 ? 6 : a;
-            v = PEST_W + (dock_w - PEST_W) * (a - 6) / (dh * 6 / 10); if (v > dock_w) v = dock_w;
+            v = PEST_W + (p->largo - PEST_W) * (a - 6) / (dh * 6 / 10); if (v > p->largo) v = p->largo;
             if (v <= PEST_W) v = PEST_W + 1;
         } else { a = dh - dy; a = a > dh ? dh : a < 6 ? 6 : a; }
-        dock_mide(v, a); draw_dock();
+        dock_mide(p, v, a); draw_dock_1(p);
     }
     XUngrabPointer(dpy, CurrentTime);
-    int v = dock_vis, a = dock_alto;
-    dock_rollo = era;
-    if (!eje) { if (era) dock_pon(0); return 0; }
-    if (eje == 1) dock_pon(v < dock_w * 2 / 3);
-    else dock_pon(era ? a < dh * 45 / 100 : a < dh * 7 / 10);    /* se decide segun hacia donde ibas */
+    int v = p->vis, a = p->alto;
+    p->rollo = era;
+    if (!eje) { if (era) dock_pon(p, 0); return 0; }
+    if (eje == 1) dock_pon(p, v < p->largo * 2 / 3);
+    else dock_pon(p, era ? a < dh * 45 / 100 : a < dh * 7 / 10); /* se decide segun hacia donde ibas */
     return 1;
 }
 
@@ -1246,7 +1497,10 @@ static int menu_run(int x, int y, Item *it, int n)
     iy[n] = h - 1;
     if (w > 420) w = 420;
     w += T.pad * 2 + 8;
-    Mon m = mon[mon_en(x, y)];
+    int an = menu_ancla; menu_ancla = 0;                        /* sale de una barra que no esta arriba: crece hacia el otro lado */
+    Mon m = mon[mon_en(an & DER ? x - 1 : x, an & ABA ? y - 1 : y)];
+    if (an & ABA) y -= h + 2;
+    if (an & DER) x -= w + 2;
     if (x + w + 2 > m.x + m.w) x = m.x + m.w - w - 2;
     if (y + h + 2 > m.y + m.h) y = m.y + m.h - h - 2;
     if (x < m.x) x = m.x;
@@ -1423,7 +1677,7 @@ static void revisa_salida(void)
         if (n < 3) k += (size_t)snprintf(t + k, sizeof t - k, "%s%.60s", n ? ", " : "", c->name);
         n++;
     }
-    char txt[900];
+    char txt[1200];
     snprintf(txt, sizeof txt, "%s%s\nSi hay algo sin guardar, se pierde al cerrar de todos modos.", t, n > 3 ? "..." : "");
     Boton b[3] = { { "Esperar", "", 0, 0, NULL }, { "Cancelar", "", 0, 0, NULL }, { "Cerrar de todos modos", "", 0, 1, NULL } };
     int r = dialogo(n == 1 ? "Todavía hay una ventana abierta" : "Todavía hay ventanas abiertas", txt, b, 3, 0);
@@ -1513,10 +1767,12 @@ static void ejecuta_fila(Fila f, const char *q, int en_term)
     else spawn(cmd);
 }
 
-static void panel(void)
+static void sale_de(Pieza *p, int a, int *x, int *y);
+static void editor(void);
+static void panel(Pieza *p)
 {
     static int cat = CAT_TODOS;
-    static const char *bot[4] = { "Fondo", "Pantallas", "Reiniciar CWM", "Salir..." };
+    static const char *bot[6] = { "Fondo", "Color", "Acomodar", "Pantallas", "Reiniciar", "Salir..." };
     static Pic ic_gen, ic_cmd;
     if (apps_actualiza() || !app_ok) {
         for (int i = 0; i < n_app_ic; i++) if (app_ic[i].p) XRenderFreePicture(dpy, app_ic[i].p);
@@ -1535,9 +1791,20 @@ static void panel(void)
     int hay = 0; for (int i = 0; i < nc; i++) hay |= cats[i].id == cat;
     if (!hay) cat = CAT_TODOS;
 
-    int x = mon[mbarra].x, y = mon[mbarra].y + T.barra_h, w = P_W, h = P_H, ch = 26;
-    if (h > mon[mbarra].h - T.barra_h - 10) h = mon[mbarra].h - T.barra_h - 10;
-    if (w > mon[mbarra].w - 2) w = mon[mbarra].w - 2;
+    if (!p) {                                                   /* con el teclado: la barra de la pantalla donde esta el mouse, o cualquiera */
+        Window r, q; int mx, my, i; unsigned mk;
+        XQueryPointer(dpy, root, &r, &q, &mx, &my, &i, &i, &mk);
+        for (int k = 0; k < n_pz; k++) if (pz[k].tipo == P_BARRA && pz[k].m >= 0 && (!p || pz[k].m == mon_en(mx, my))) p = &pz[k];
+    }
+    int x, y, w = P_W, h = P_H, ch = 26, m = p ? p->m : mprim; Rect L = libre[m];
+    if (h > L.h - 10) h = L.h - 10;
+    if (w > L.w - 2) w = L.w - 2;
+    if (p) sale_de(p, 0, &x, &y); else { x = L.x + (L.w - w) / 2; y = L.y + (L.h - h) / 2; }
+    if (menu_ancla & ABA) y -= h + 2;
+    if (menu_ancla & DER) x -= w + 2;
+    if (y + h + 2 > L.y + L.h) y = L.y + L.h - h - 2;
+    if (y < L.y) y = L.y;
+    menu_ancla = 0;
     int vis_f = (h - P_ARR - P_ABJ) / P_FIL, ly = P_ARR, lw = w - P_IZQ;
     XSetWindowAttributes sa = { .override_redirect = True, .background_pixel = T.menu_bg, .border_pixel = T.menu_border, .event_mask = ExposureMask };
     Window win = XCreateWindow(dpy, root, x, y, (unsigned)w, (unsigned)h, 1, depth, InputOutput, vis, CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWEventMask, &sa);
@@ -1591,8 +1858,8 @@ static void panel(void)
                 rellena(pm, barra_sc ? T.menu_sel : T.dock_borde, w - 11, ly + 2 + (al - hb) * sc / (n_filas - vis_f), 8, hb);
             }
             fill_tile(pm, &T.dock_i, T.dock_bg, 0, h - P_ABJ, w, P_ABJ); rellena(pm, T.dock_borde, 0, h - P_ABJ, w, 1);
-            for (int i = 0; i < 4; i++) {
-                int bw = (w - 20) / 4, bx = 10 + i * bw;
+            for (int i = 0; i < 6; i++) {
+                int bw = (w - 20) / 6, bx = 10 + i * bw;
                 if (i == enc_b) fill_tile(pm, &T.menu_sel_i, T.menu_sel, bx + 3, h - P_ABJ + 7, bw - 6, 26);
                 texto(pm, font, i == enc_b ? T.menu_seltext : T.barra_text, bx, h - P_ABJ + 7, 26, bot[i], bw, 1);
             }
@@ -1632,7 +1899,7 @@ static void panel(void)
         int dentro = mx >= 0 && my >= 0 && mx < w && my < h, al = vis_f * P_FIL;
         int f = dentro && mx > P_IZQ && mx < w - 14 && my >= ly + 2 && my < ly + 2 + al ? sc + (my - ly - 2) / P_FIL : -1;
         int c = dentro && mx < P_IZQ && my >= P_ARR + 6 && my < h - P_ABJ ? (my - P_ARR - 6) / ch : -1;
-        int b = dentro && my >= h - P_ABJ + 4 && mx >= 10 && mx < w - 10 ? (mx - 10) * 4 / (w - 20) : -1;
+        int b = dentro && my >= h - P_ABJ + 4 && mx >= 10 && mx < w - 10 ? (mx - 10) * 6 / (w - 20) : -1;
         if (f >= n_filas) f = -1;
         if (c >= nc) c = -1;
         if (barra_sc && e.type == MotionNotify && n_filas > vis_f) { sc = (my - ly - 2) * n_filas / al - vis_f / 2; pinta = 1; }
@@ -1656,31 +1923,42 @@ static void panel(void)
     XDestroyWindow(dpy, win);
     if (corre >= 0 && corre < n_filas) ejecuta_fila(filas[corre], q, term);
     if (accion == 0) spawn("cwm-fondos");
-    if (accion == 1) spawn("cwm-pantallas");
-    if (accion == 2) salir(1);
-    if (accion == 3) menu_salida();
+    if (accion == 1) spawn("cwm-color");
+    if (accion == 2) editor();
+    if (accion == 3) spawn("cwm-pantallas");
+    if (accion == 4) salir(1);
+    if (accion == 5) menu_salida();
 }
 
 /* clic en el escritorio */
+static int hay_escritorio(void) { return XGetSelectionOwner(dpy, XInternAtom(dpy, "_CFILEM_ESCRITORIO", False)) != None; }
 static void main_menu(int x, int y)
 {
-    Item it[MAXMENU + 8]; int n = 0, k;
+    Item it[MAXMENU + 14]; int n = 0, k;
     it[n++] = (Item){ "Todos los programas...", 0 };
     it[n++] = (Item){ "", 1 };
+    int esc = hay_escritorio() ? 3 : 0;
+    if (esc) { it[n++] = (Item){ "Nueva carpeta...", 0 }; it[n++] = (Item){ "Pegar aquí", 0 }; it[n++] = (Item){ "", 1 }; }
     for (int i = 0; i < n_menu_items; i++) it[n++] = (Item){ menu_items[i].label, menu_items[i].sep };
     if (n_menu_items) it[n++] = (Item){ "", 1 };
     k = n;
     it[n++] = (Item){ "Cambiar el fondo...", 0 };
+    it[n++] = (Item){ "Color de la barra...", 0 };
+    it[n++] = (Item){ "Acomodar barra y dock...", 0 };
     it[n++] = (Item){ "Pantallas...", 0 };
     it[n++] = (Item){ "Reiniciar CWM", 0 };
     it[n++] = (Item){ "Salir...", 0 };
     int r = menu_run(x, y, it, n);
     if (r < 0) return;
-    if (r == 0) panel();
-    else if (r < k) spawn(menu_items[r - 2].cmd);
+    if (r == 0) panel(NULL);
+    else if (esc && r == 2) spawn("cfilem --nueva-carpeta escritorio");
+    else if (esc && r == 3) spawn("cfilem --pegar escritorio");
+    else if (r < k) spawn(menu_items[r - 2 - esc].cmd);
     else if (r == k) spawn("cwm-fondos");
-    else if (r == k + 1) spawn("cwm-pantallas");
-    else if (r == k + 2) salir(1);
+    else if (r == k + 1) spawn("cwm-color");
+    else if (r == k + 2) editor();
+    else if (r == k + 3) spawn("cwm-pantallas");
+    else if (r == k + 4) salir(1);
     else menu_salida();
 }
 
@@ -1730,6 +2008,208 @@ static void window_menu(Client *c, int x, int y)
     case 6: XKillClient(dpy, c->win); break;
     default: if (r >= 8) manda_a(c, a[r - 8]);
     }
+}
+
+/* ---------------------------------------------------------------- modo editor: poner barras y docks donde sea */
+static void pon_barras(void);
+static void arma_piezas(void);
+
+static Rect marca_rect(Pieza *p, int k)         /* k: 0 = duplicar, 1 = quitar; dentro de la ventana de la pieza */
+{
+    int w = p->tipo == P_BARRA ? p->r.w : parada(p) ? T.dock_h : p->vis, h = p->tipo == P_BARRA ? p->r.h : parada(p) ? p->vis : T.dock_h;
+    if (parada(p)) return (Rect){ (w - 26) / 2, h / 2 - 24 + k * 28, 26, 20 };
+    return (Rect){ w / 2 - 30 + k * 34, (h - 20) / 2, 26, 20 };
+}
+
+static void marcas(Pieza *p, Drawable d, int w, int h)
+{
+    unsigned long c = p == ed_enc ? 0xff8800 : T.menu_sel;
+    rellena(d, c, 0, 0, w, 2); rellena(d, c, 0, h - 2, w, 2); rellena(d, c, 0, 0, 2, h); rellena(d, c, w - 2, 0, 2, h);
+    for (int k = 0; k < 2; k++) {
+        Rect r = marca_rect(p, k);
+        rellena(d, 0xffffff, r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+        rellena(d, k ? 0xc82c2c : 0x2f9e5a, r.x, r.y, r.w, r.h);
+        rellena(d, 0xffffff, r.x + 7, r.y + 9, 12, 2);
+        if (!k) rellena(d, 0xffffff, r.x + 12, r.y + 4, 2, 12);
+    }
+}
+
+static int ocupado(int tipo, int m, int lado, const Pieza *menos)
+{
+    for (int i = 0; i < n_pz; i++) if (&pz[i] != menos && pz[i].tipo == tipo && pz[i].m == m && pz[i].lado == lado) return i + 1;
+    return 0;
+}
+
+static void pieza_a(Pieza *p, int m, int lado)
+{
+    p->m = m; p->lado = lado;
+    int casa = mon_llamado(p->tipo == P_BARRA ? cfg.barra : cfg.dock, mprim);
+    snprintf(p->nom, sizeof p->nom, "%s", m == casa || !mon[m].nombre[0] ? "principal" : mon[m].nombre);
+}
+
+/* una copia: en otra pantalla en la misma orilla, o si no en otra orilla de esta */
+static void agrega(int tipo, int m0, int lado)
+{
+    static const int orden[4] = { ARR, ABA, IZQ, DER };
+    if (n_pz >= MAXPZ) return;
+    for (int v = 0; v < 2; v++) for (int k = 0; k < (v ? 4 : 1); k++) for (int j = 0; j < nmon; j++) {
+        int m = (m0 + j) % nmon, l = v ? orden[k] : lado;
+        if (ocupado(tipo, m, l, NULL)) continue;
+        Pieza *p = nueva_pieza(tipo, l, "principal");
+        pieza_a(p, m, l);
+        return;
+    }
+}
+
+static void editor(void)
+{
+    static const char *bot[5] = { "+ Otra barra", "+ Otro dock", "De fábrica", "Cancelar", "Guardar" };
+    Pieza antes[MAXPZ]; int n_antes = n_pz, w = 620, h = 128, m0 = mprim, res = -1, enc = -1, pinta = 1;
+    if (editando) return;
+    memcpy(antes, pz, sizeof antes);
+    pon_tip(&pz[0], 0, NULL);
+    editando = 1; ed_enc = NULL;
+    for (int i = 0; i < n_pz; i++) { pz[i].era = pz[i].rollo; pz[i].rollo = pz[i].pest = 0; }
+    pon_barras();
+    int x = mon[m0].x + (mon[m0].w - w) / 2, y = mon[m0].y + (mon[m0].h - h) / 2, bw = (w - 20) / 5;
+    XSetWindowAttributes sa = { .override_redirect = True, .background_pixel = T.menu_bg, .border_pixel = T.menu_border, .event_mask = ExposureMask };
+    unsigned long mk = CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWEventMask;
+    Window win = XCreateWindow(dpy, root, x, y, (unsigned)w, (unsigned)h, 2, depth, InputOutput, vis, mk, &sa);
+    sa.background_pixel = 0xff8800; sa.border_pixel = 0xffffff;
+    Window sombra = XCreateWindow(dpy, root, 0, 0, 10, 10, 0, depth, InputOutput, vis, mk, &sa);
+    XMapRaised(dpy, win);
+    if (XGrabPointer(dpy, root, False, ButtonReleaseMask | PointerMotionMask | ButtonPressMask, GrabModeAsync, GrabModeAsync, None, cur_norm, CurrentTime) != GrabSuccess
+        || XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync, CurrentTime) != GrabSuccess) res = 3;
+    Pieza *lleva = NULL; int dm = -1, dl = 0;                   /* la que se arrastra y donde caeria */
+    while (res < 0) {
+        if (pinta) {
+            pinta = 0;
+            Pixmap pm = XCreatePixmap(dpy, win, (unsigned)w, (unsigned)h, depth);
+            fill_tile(pm, &T.menu_bg_i, T.menu_bg, 0, 0, w, h);
+            texto(pm, fontg, T.menu_text, 18, 8, 28, "Modo editor", 0, 0);
+            texto(pm, font, T.menu_text, 18, 38, 18, "Arrastra la barra o el dock a cualquier orilla, de cualquier pantalla.", w - 30, 0);
+            texto(pm, font, T.menu_text, 18, 56, 18, "En cada uno: el botón verde lo duplica y el rojo lo quita.", w - 30, 0);
+            for (int i = 0; i < 5; i++) {
+                int bx = 10 + i * bw, by = h - 38;
+                rellena(pm, T.dock_borde, bx + 3, by, bw - 6, 27);
+                if (i == enc) fill_tile(pm, &T.menu_sel_i, T.menu_sel, bx + 4, by + 1, bw - 8, 25); else rellena(pm, T.menu_bg, bx + 4, by + 1, bw - 8, 25);
+                texto(pm, i == 4 ? fontb : font, i == enc ? T.menu_seltext : T.menu_text, bx + 3, by, 27, bot[i], bw - 6, 1);
+            }
+            XCopyArea(dpy, pm, win, gc, 0, 0, (unsigned)w, (unsigned)h, 0, 0);
+            XFreePixmap(dpy, pm);
+        }
+        XEvent e;
+        XMaskEvent(dpy, ButtonReleaseMask | PointerMotionMask | ButtonPressMask | KeyPressMask | ExposureMask, &e);
+        if (e.type == Expose) { if (e.xexpose.window == win) pinta = 1; else expose(&e); continue; }
+        if (e.type == KeyPress) {
+            KeySym k = XLookupKeysym(&e.xkey, 0);
+            if (k == XK_Escape) res = 3;
+            if (k == XK_Return || k == XK_KP_Enter) res = 4;
+            continue;
+        }
+        while (e.type == MotionNotify && XCheckTypedEvent(dpy, MotionNotify, &e)) ;
+        int mx = e.type == MotionNotify ? e.xmotion.x_root : e.xbutton.x_root, my = e.type == MotionNotify ? e.xmotion.y_root : e.xbutton.y_root;
+        int en = mx >= x + 10 && mx < x + w - 10 && my >= y + h - 38 && my < y + h - 9 ? (mx - x - 10) / bw : -1;
+        if (en > 4) en = 4;
+        if (en != enc) { enc = en; pinta = 1; }
+        Pieza *q = NULL; int marca = -1, cambio = 0;
+        if (!(mx >= x && mx < x + w && my >= y && my < y + h)) for (int i = 0; i < n_pz; i++) if (pz[i].m >= 0) {
+            Rect r = pz[i].tipo == P_BARRA ? pz[i].r : dock_rect(&pz[i]);
+            if (mx < r.x || my < r.y || mx >= r.x + r.w || my >= r.y + r.h) continue;
+            q = &pz[i]; marca = -1;
+            for (int k = 0; k < 2; k++) { Rect b = marca_rect(q, k); if (mx - r.x >= b.x && mx - r.x < b.x + b.w && my - r.y >= b.y && my - r.y < b.y + b.h) marca = k; }
+        }
+        if (!lleva && q != ed_enc) { ed_enc = q; draw_dock(); draw_barra(); }
+        if (e.type == ButtonPress && e.xbutton.button == Button1) {
+            if (en >= 0) {
+                if (en >= 3) res = en;
+                else if (en == 2) { arma_limpia(); piezas_de_fabrica(); cambio = 1; }
+                else { agrega(en, mon_en(x + w / 2, y), en ? ABA : ARR); cambio = 1; }
+            } else if (q && marca == 0) { agrega(q->tipo, q->m, q->lado); cambio = 1; }
+            else if (q && marca == 1) {
+                int vis = 0; for (int i = 0; i < n_pz; i++) vis += pz[i].m >= 0;
+                if (vis > 1) {                                  /* la ultima no: te quedarias sin nada de que agarrarte */
+                    XDestroyWindow(dpy, q->w); if (q->sensor) XDestroyWindow(dpy, q->sensor);
+                    memmove(q, q + 1, (size_t)(&pz[n_pz] - (q + 1)) * sizeof *q); n_pz--; cambio = 1;
+                }
+            } else if (q) { lleva = q; dm = -1; XChangeActivePointerGrab(dpy, ButtonReleaseMask | PointerMotionMask | ButtonPressMask, cur_move, CurrentTime); }
+        }
+        if (lleva && e.type == MotionNotify) {                  /* la orilla mas cercana de la pantalla donde anda el mouse */
+            int m = mon_en(mx, my), l; Mon M = mon[m];
+            double d[4] = { (double)(my - M.y) / M.h, (double)(M.y + M.h - my) / M.h, (double)(mx - M.x) / M.w, (double)(M.x + M.w - mx) / M.w };
+            int k = 0; for (int i = 1; i < 4; i++) if (d[i] < d[k]) k = i;
+            l = LADOS[k].l;
+            if (m != dm || l != dl) {
+                dm = m; dl = l;
+                int g = lleva->tipo == P_DOCK ? T.dock_h : k > 1 ? BARRA_V : T.barra_h, L = lleva->tipo == P_DOCK ? lleva->largo : k > 1 ? M.h : M.w;
+                int sx = k == 2 ? M.x : k == 3 ? M.x + M.w - g : M.x + (M.w - L) / 2, sy = k == 0 ? M.y : k == 1 ? M.y + M.h - g : M.y + (M.h - L) / 2;
+                XMoveResizeWindow(dpy, sombra, sx, sy, (unsigned)(k > 1 ? g : L), (unsigned)(k > 1 ? L : g));
+                XMapRaised(dpy, sombra); XRaiseWindow(dpy, win);
+            }
+        }
+        if (lleva && e.type == ButtonRelease) {
+            XUnmapWindow(dpy, sombra);
+            XChangeActivePointerGrab(dpy, ButtonReleaseMask | PointerMotionMask | ButtonPressMask, cur_norm, CurrentTime);
+            if (dm >= 0 && (dm != lleva->m || dl != lleva->lado)) {
+                int o = ocupado(lleva->tipo, dm, dl, lleva), m = lleva->m, l = lleva->lado;
+                pieza_a(lleva, dm, dl);
+                if (o) pieza_a(&pz[o - 1], m, l);               /* si ahi ya habia otra igual, cambian de lugar */
+                cambio = 1;
+            }
+            lleva = NULL;
+        }
+        if (cambio) { ed_enc = NULL; ubica_piezas(); arma_piezas(); pon_barras(); XRaiseWindow(dpy, win); }
+    }
+    XUngrabKeyboard(dpy, CurrentTime); XUngrabPointer(dpy, CurrentTime);
+    XDestroyWindow(dpy, win); XDestroyWindow(dpy, sombra);
+    editando = 0; ed_enc = NULL;
+    if (res == 4) { for (int i = 0; i < n_pz; i++) pz[i].rollo = pz[i].era; guarda_piezas(); }
+    else {
+        arma_limpia();
+        n_pz = n_antes; memcpy(pz, antes, sizeof antes);
+        for (int i = 0; i < n_pz; i++) { pz[i].w = pz[i].sensor = 0; pz[i].pest = 0; }
+        ubica_piezas(); arma_piezas();
+    }
+    pon_barras();
+    reacomoda_ventanas();
+}
+
+static void menu_pieza(Pieza *p, int x, int y)
+{
+    Item it[5] = { { "Acomodar barra y dock...", 0 }, { "Color de la barra...", 0 }, { "Pantallas...", 0 }, { p->rollo ? "Sacar el dock" : "Esconder el dock", 0 } };
+    menu_ancla = p->lado;
+    int r = menu_run(x, y, it, p->tipo == P_DOCK ? 4 : 3);
+    if (r == 0) editor();
+    if (r == 1) spawn("cwm-color");
+    if (r == 2) spawn("cwm-pantallas");
+    if (r == 3) dock_pon(p, !p->rollo);
+}
+
+/* donde poner un menu que sale de la pieza, a la altura "a" */
+static void sale_de(Pieza *p, int a, int *x, int *y)
+{
+    menu_ancla = p->lado;
+    *x = p->lado == IZQ ? p->r.x + p->r.w : p->lado == DER ? p->r.x : p->r.x + a;
+    *y = p->lado == ARR ? p->r.y + p->r.h : p->lado == ABA ? p->r.y : p->r.y + a;
+}
+
+static void clic_barra(Pieza *p, XButtonEvent *b)
+{
+    int a = parada(p) ? b->y : b->x, x, y, i = a >= p->z_menu && p->paso > 0 ? (a - p->z_menu) / p->paso : -1;
+    pon_tip(p, 0, NULL);
+    if (i >= 0 && i < p->nt) {
+        Client *c = p->t[i];
+        sale_de(p, p->z_menu + i * p->paso, &x, &y);
+        if (b->button == Button1) { menu_ancla = 0; if (c == focused && !c->iconic) iconify(c); else muestra(c); }
+        else if (b->button == Button2) { menu_ancla = 0; close_client(c); }
+        else if (b->button == Button3) window_menu(c, x, y);
+        return;
+    }
+    if (b->button == Button3) { menu_pieza(p, b->x_root, b->y_root); return; }
+    if (b->button != Button1 && b->button != Button2) return;
+    if (a < p->z_menu) panel(p);
+    else if (a >= p->z_poder) menu_salida();
+    else { sale_de(p, a, &x, &y); window_list(x, y); }
 }
 
 /* ---------------------------------------------------------------- eventos */
@@ -1805,7 +2285,11 @@ static void on_press_client(XButtonEvent *b, Client *c)
 static void mensaje(XClientMessageEvent *m)
 {
     Client *c = by_win(m->window);
-    if (m->window == root && m->message_type == XInternAtom(dpy, "_CWM_RECARGA", False)) { lee_config(); rr_cambio = 1; }
+    if (m->window == root && m->message_type == XInternAtom(dpy, "_CWM_RECARGA", False)) {
+        if (m->data.l[0] == 1) { color_barra(); draw_barra(); }
+        else if (m->data.l[0] == 2) editor();
+        else { lee_config(); rr_cambio = 1; }
+    }
     if (!c) return;
     long *l = m->data.l;
     if (m->message_type == A[NET_ACTIVE]) muestra(c);
@@ -1827,17 +2311,51 @@ static void mensaje(XClientMessageEvent *m)
     } else if (m->message_type == XInternAtom(dpy, "WM_CHANGE_STATE", False) && l[0] == IconicState) iconify(c);
 }
 
-static void pon_area(void)
+static void pon_area(void)              /* EWMH solo tiene un area para todo el escritorio: cuentan las orillas de afuera */
 {
-    long wa[4] = { 0, T.barra_h, sw, sh - T.barra_h - (dock_rollo ? 0 : T.dock_h) };
+    int a = 0, b = sh, i = 0, d = sw;
+    for (int m = 0; m < nmon; m++) {
+        Rect l = libre[m]; Mon o = mon[m];
+        if (o.y == 0 && l.y > a) a = l.y;
+        if (o.y + o.h == sh && l.y + l.h < b) b = l.y + l.h;
+        if (o.x == 0 && l.x > i) i = l.x;
+        if (o.x + o.w == sw && l.x + l.w < d) d = l.x + l.w;
+    }
+    long wa[4] = { i, a, d - i, b - a };
     prop32(root, NET_WORKAREA, XA_CARDINAL, wa, 4);
+}
+
+static void arma_limpia(void)
+{
+    for (int i = 0; i < n_pz; i++) {
+        if (pz[i].w) XDestroyWindow(dpy, pz[i].w);
+        if (pz[i].sensor) XDestroyWindow(dpy, pz[i].sensor);
+        pz[i].w = pz[i].sensor = 0;
+    }
+}
+
+static void arma_piezas(void)           /* les hace ventana a las que no tienen, y se la quita a las que no se ven */
+{
+    XSetWindowAttributes sa = { .override_redirect = True, .event_mask = ExposureMask | ButtonPressMask | PointerMotionMask | LeaveWindowMask | EnterWindowMask };
+    XSetWindowAttributes ss = { .override_redirect = True, .event_mask = EnterWindowMask };
+    for (int i = 0; i < n_pz; i++) {
+        Pieza *p = &pz[i];
+        if (p->m < 0 && p->w) { XDestroyWindow(dpy, p->w); if (p->sensor) XDestroyWindow(dpy, p->sensor); p->w = p->sensor = 0; }
+        if (p->m < 0 || p->w) continue;
+        p->w = XCreateWindow(dpy, root, -200, -200, 10, 10, 0, depth, InputOutput, vis, CWOverrideRedirect | CWEventMask, &sa);
+        if (p->tipo == P_DOCK) p->sensor = XCreateWindow(dpy, root, -200, -200, 10, 3, 0, 0, InputOnly, CopyFromParent, CWOverrideRedirect | CWEventMask, &ss);
+    }
 }
 
 static void pon_barras(void)
 {
-    XMoveResizeWindow(dpy, barra, mon[mbarra].x, mon[mbarra].y, mon[mbarra].w, T.barra_h);
+    coloca();
+    for (int i = 0; i < n_pz; i++) if (pz[i].tipo == P_BARRA && pz[i].m >= 0 && pz[i].w) {
+        Rect r = pz[i].r;
+        XMoveResizeWindow(dpy, pz[i].w, r.x, r.y, (unsigned)r.w, (unsigned)r.h);
+        XMapWindow(dpy, pz[i].w);
+    }
     pon_area();
-    draw_barra();
     build_dock();
 }
 
@@ -1846,6 +2364,15 @@ static void arranca_fondo(void)
     char *fa[] = { "cwm-fondo", "--tema", tema_dir, NULL };
     if (fondo_pid > 0) kill(fondo_pid, SIGTERM);
     fondo_pid = getenv("CWM_SIN_FONDO") ? 0 : lanza(fa);
+}
+
+/* los iconos del escritorio los pone CFileM.  ~/.config/cwm/escritorio con la palabra "no" los quita */
+static void arranca_escritorio(void)
+{
+    char p[700], l[20] = ""; const char *h = getenv("HOME"), *x = getenv("CWM_CONFIG"); char t[80], *v[] = { "cfilem", "--escritorio", NULL };
+    if (x) snprintf(p, sizeof p, "%.600s/escritorio", x); else snprintf(p, sizeof p, "%.600s/.config/cwm/escritorio", h ? h : "");
+    FILE *f = fopen(p, "r"); if (f) { if (!fgets(l, sizeof l, f)) l[0] = 0; fclose(f); }
+    if (strncmp(l, "no", 2) && !getenv("CWM_SIN_FONDO") && primero_instalado("cfilem", t, sizeof t)) lanza(v);
 }
 
 static unsigned long firma_salidas(void)                /* cambia cuando conectan o desconectan un monitor */
@@ -1870,6 +2397,7 @@ static void reacomoda_ventanas(void)
         Rect a = area(m); int alto = fh(c) + 2;
         if (c->x > a.x + a.w - 60 || c->x + c->cw < a.x + 60) c->x = a.x + (a.w > c->cw ? (a.w - c->cw) / 2 : 0);
         if (c->y > a.y + a.h - 30) c->y = a.y + (a.h > alto ? (a.h - alto) / 2 : 0);
+        if (c->x < a.x && c->x + 40 > a.x) c->x = a.x;
         if (c->y < a.y) c->y = a.y;
         relayout(c);
         if (mx || fl) set_modo(c, mx, fl);
@@ -1884,6 +2412,7 @@ static void cambian_pantallas(void)
     Window r; int x, y; unsigned w, h, b, d;
     if (XGetGeometry(dpy, root, &r, &x, &y, &w, &h, &b, &d)) { sw = (int)w; sh = (int)h; }
     lee_monitores();
+    ubica_piezas(); arma_piezas();
     pon_barras();
     reacomoda_ventanas();
     arranca_fondo();
@@ -1893,7 +2422,7 @@ static void cambian_pantallas(void)
 
 static void handle(XEvent *e)
 {
-    Client *c;
+    Client *c; Pieza *p; int sen;
     switch (e->type) {
     case MapRequest:
         if ((c = by_win(e->xmaprequest.window))) muestra(c); else manage(e->xmaprequest.window, 0);
@@ -1928,14 +2457,14 @@ static void handle(XEvent *e)
     case PropertyNotify:
         if ((c = by_win(e->xproperty.window))) {
             Atom a = e->xproperty.atom;
-            if (a == XA_WM_NAME || a == A[NET_NAME]) { read_title(c); draw_frame(c); if (c == focused) draw_barra(); }
+            if (a == XA_WM_NAME || a == A[NET_NAME]) { read_title(c); draw_frame(c); draw_barra(); }
             else if (a == XA_WM_NORMAL_HINTS) read_hints(c);
-            else if (a == A[NET_ICON]) { if (c->icon.p) XRenderFreePicture(dpy, c->icon.p); c->icon = (Pic){ 0, 0, 0 }; read_icon(c); draw_dock(); }
+            else if (a == A[NET_ICON]) { if (c->icon.p) { XRenderFreePicture(dpy, c->icon.p); XRenderFreePicture(dpy, c->mini.p); } c->icon = c->mini = (Pic){ 0, 0, 0 }; read_icon(c); draw_dock(); draw_barra(); }
         }
         break;
     case Expose: expose(e); break;
     case MotionNotify:
-        if (e->xmotion.window == dock) hover(e->xmotion.x);
+        if ((p = pieza_de(e->xmotion.window, NULL))) hover(p, parada(p) ? e->xmotion.y : e->xmotion.x);
         else if ((c = by_frame(e->xmotion.window))) {
             int suyo = e->xmotion.subwindow == None;
             pon_cursor(c, suyo ? zona(c, e->xmotion.x, e->xmotion.y) : 0);
@@ -1943,21 +2472,15 @@ static void handle(XEvent *e)
         }
         break;
     case LeaveNotify:
-        if (e->xcrossing.window == dock) { hover(-99); if (dock_pest) pest_hasta = ahora_ms() + 700; }
+        if ((p = pieza_de(e->xcrossing.window, NULL))) { hover(p, -99); if (p->pest) p->pest_hasta = ahora_ms() + 700; }
         else if ((c = by_frame(e->xcrossing.window))) { pon_cursor(c, 0); if (triste == c) pon_triste(NULL); }
         break;
     case EnterNotify:
-        if (e->xcrossing.window == sensor) pestana(1);
-        else if (e->xcrossing.window == dock) pest_hasta = 0;
+        if ((p = pieza_de(e->xcrossing.window, &sen))) { if (sen) pestana(p, 1); else p->pest_hasta = 0; }
         break;
     case ButtonPress: {
         XButtonEvent *b = &e->xbutton;
-        if (b->window == barra) {
-            if (b->x < barra_x[0]) panel();
-            else if (b->x >= mon[mbarra].w - 34) menu_salida();
-            else if (focused && b->x < barra_x[1]) window_menu(focused, mon[mbarra].x + barra_x[0], mon[mbarra].y + T.barra_h);
-            else window_list(b->x_root, mon[mbarra].y + T.barra_h);
-        } else if (b->window == dock) clic_dock(b);
+        if ((p = pieza_de(b->window, NULL))) { if (p->tipo == P_BARRA) clic_barra(p, b); else clic_dock(p, b); }
         else if ((c = by_frame(b->window))) on_press_frame(b, c);
         else if ((c = by_win(b->window))) on_press_client(b, c);
         else if (b->window == root) { if (b->button == Button2) window_list(b->x_root, b->y_root); else if (b->button <= Button3) main_menu(b->x_root, b->y_root); }
@@ -1970,8 +2493,8 @@ static void handle(XEvent *e)
         else if (k == XK_F4 && focused) close_client(focused);
         else if (k == XK_F10 && focused) set_modo(focused, !focused->max, 0);
         else if (k == XK_F11 && focused) set_modo(focused, focused->max, !focused->full);
-        else if (k == XK_Return && primero_instalado("lxterminal xterm urxvt st x-terminal-emulator", t, sizeof t)) spawn(t);
-        else if (k == XK_Super_L || k == XK_Super_R || k == XK_F2) panel();
+        else if (k == XK_Return && primero_instalado("cterminal lxterminal xterm urxvt st x-terminal-emulator", t, sizeof t)) spawn(t);
+        else if (k == XK_Super_L || k == XK_Super_R || k == XK_F2) panel(NULL);
         else if (k == XK_F12 && focused && nmon > 1) manda_a(focused, (mon_en(focused->x + focused->cw / 2, focused->y + 10) + 1) % nmon);
         break; }
     default:
@@ -2027,6 +2550,8 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--version")) { puts("cwm " VERSION); return 0; }
         if (!strcmp(argv[i], "-display") && i + 1 < argc) setenv("DISPLAY", argv[++i], 1);
         if (!strcmp(argv[i], "--recargar")) recarga = 1;
+        if (!strcmp(argv[i], "--recolorear")) recarga = 2;      /* solo la barra: cwm-color */
+        if (!strcmp(argv[i], "--editar")) recarga = 3;          /* abre el modo editor */
         if (!strcmp(argv[i], "--aviso") && i + 1 < argc) aviso = argv[++i];
         if (!strcmp(argv[i], "--identificar")) ident = i + 1 < argc ? argv[++i] : "";
     }
@@ -2035,6 +2560,7 @@ int main(int argc, char **argv)
     sw = DisplayWidth(dpy, scr); sh = DisplayHeight(dpy, scr);
     if (recarga) {                                      /* le avisa al CWM que ya esta corriendo */
         XEvent e = { .xclient = { .type = ClientMessage, .window = root, .message_type = XInternAtom(dpy, "_CWM_RECARGA", False), .format = 32 } };
+        e.xclient.data.l[0] = recarga - 1;
         XSendEvent(dpy, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &e);
         XCloseDisplay(dpy);
         return 0;
@@ -2071,15 +2597,15 @@ int main(int argc, char **argv)
         { IZQ, XC_left_side }, { DER, XC_right_side }, { ARR, XC_top_side }, { ABA, XC_bottom_side }, { ARR | IZQ, XC_top_left_corner },
         { ARR | DER, XC_top_right_corner }, { ABA | IZQ, XC_bottom_left_corner }, { ABA | DER, XC_bottom_right_corner } };
     for (int i = 0; i < 8; i++) cur_borde[cz[i].z] = XCreateFontCursor(dpy, cz[i].f);
-    cur_rollo = XCreateFontCursor(dpy, XC_sb_h_double_arrow);
-    cur_pest = XCreateFontCursor(dpy, XC_sb_up_arrow);
+    cur_rollo[0] = XCreateFontCursor(dpy, XC_sb_h_double_arrow); cur_rollo[1] = XCreateFontCursor(dpy, XC_sb_v_double_arrow);
+    static const unsigned fl[4] = { XC_sb_up_arrow, XC_sb_down_arrow, XC_sb_right_arrow, XC_sb_left_arrow };
+    for (int i = 0; i < 4; i++) cur_pest[i] = XCreateFontCursor(dpy, fl[i]);
     XDefineCursor(dpy, root, cur_norm);
     load_tema();
     font = abre_fuente(12, ""); fontb = abre_fuente(12, ":bold"); fontg = abre_fuente(18, ":bold");
     lee_config();
-    FILE *fr = abre_config("dock-enrollado");
-    if (fr) { dock_rollo = 1; fclose(fr); }
     lee_monitores();
+    lee_piezas(); ubica_piezas(); coloca();
     load_dock();
     load_menu();
 
@@ -2104,12 +2630,8 @@ int main(int argc, char **argv)
     if (!XQueryTree(dpy, root, &r, &p, &kids, &n)) n = 0, kids = NULL;
     XSetWindowAttributes sa = { .override_redirect = True, .border_pixel = T.menu_border, .event_mask = ExposureMask | ButtonPressMask | PointerMotionMask | LeaveWindowMask | EnterWindowMask };
     unsigned long mk = CWOverrideRedirect | CWEventMask | CWBorderPixel;
-    barra = XCreateWindow(dpy, root, 0, 0, 100, T.barra_h, 0, depth, InputOutput, vis, mk, &sa);
-    dock = XCreateWindow(dpy, root, 0, 0, 100, T.dock_h, 0, depth, InputOutput, vis, mk, &sa);
     tip = XCreateWindow(dpy, root, 0, 0, 100, 22, 1, depth, InputOutput, vis, mk, &sa);
-    XSetWindowAttributes ss = { .override_redirect = True, .event_mask = EnterWindowMask };
-    sensor = XCreateWindow(dpy, root, 0, 0, 100, 3, 0, 0, InputOnly, CopyFromParent, CWOverrideRedirect | CWEventMask, &ss);
-    XMapWindow(dpy, barra);
+    arma_piezas();
     pon_barras();
     for (unsigned i = 0; i < n; i++) {
         XWindowAttributes a;
@@ -2118,6 +2640,7 @@ int main(int argc, char **argv)
     if (kids) XFree(kids);
 
     arranca_fondo();
+    arranca_escritorio();
     int rerr;
     if (XRRQueryExtension(dpy, &rr_base, &rerr)) {
         XRRSelectInput(dpy, root, RRScreenChangeNotifyMask | RRCrtcChangeNotifyMask | RROutputChangeNotifyMask);
@@ -2138,8 +2661,10 @@ int main(int argc, char **argv)
         time_t t = time(NULL);
         if (t / 60 != minuto) { minuto = t / 60; draw_barra(); continue; }
         long espera = (60 - t % 60) * 1000, ms = ahora_ms();
-        if (pest_hasta && ms >= pest_hasta) { pestana(0); continue; }
-        if (pest_hasta && pest_hasta - ms < espera) espera = pest_hasta - ms;
+        for (int i = 0; i < n_pz; i++) {
+            if (pz[i].pest_hasta && ms >= pz[i].pest_hasta) pestana(&pz[i], 0);
+            if (pz[i].pest_hasta && pz[i].pest_hasta - ms < espera) espera = pz[i].pest_hasta - ms;
+        }
         if (saliendo) {
             revisa_salida();
             if (XPending(dpy)) continue;

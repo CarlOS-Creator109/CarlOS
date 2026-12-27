@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""cwm-color - el color de la barra de arriba de CWM.
+
+  cwm-color                  la ventana: la barra cambia mientras mueves los controles
+  cwm-color ff8800           pone ese color sin abrir nada
+  cwm-color auto             regresa al color del tema
+
+Se guarda en ~/.config/cwm/color. La letra se pone clara u oscura sola, para que siempre se lea.
+"""
+import os
+import re
+import subprocess
+import sys
+
+AQUI = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [AQUI, "/usr/share/cwm", AQUI + "/../share/cwm"]
+sys.dont_write_bytecode = True
+from cwmui import BLANCO, FONDO, GRIS, LINEA, TEXTO, VERDE, Ventana  # noqa: E402
+
+ARCH = os.path.join(os.environ.get("CWM_CONFIG") or os.path.expanduser("~/.config/cwm"), "color")
+COLORES = [("Naranja", "ff8800"), ("Amarillo", "ffd23c"), ("Limón", "a6f000"), ("Verde", "2f9e5a"), ("Turquesa", "1fb5a8"), ("Cielo", "00a8ff"), ("Azul", "1c3ca4"),
+           ("Morado", "7a4fd0"), ("Rosa", "f07ab4"), ("Rojo", "c82c2c"), ("Café", "7a4a22"), ("Blanco", "f4f7f4"), ("Gris", "8a948e"), ("Negro", "20242a")]
+
+
+def lee():
+    try:
+        m = re.search(r"^barra=([0-9a-fA-F]{6})\s*$", open(ARCH, encoding="utf-8").read(), re.M)
+        return m.group(1).lower() if m else "auto"
+    except OSError:
+        return "auto"
+
+
+def pon(v):
+    os.makedirs(os.path.dirname(ARCH), exist_ok=True)
+    with open(ARCH + ".tmp", "w", encoding="utf-8") as f:
+        f.write("# lo escribe cwm-color: auto o RRGGBB\nbarra=%s\n" % v)
+    os.replace(ARCH + ".tmp", ARCH)
+    try:
+        subprocess.run(["cwm", "--recolorear"], stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+W, H = 560, 430
+
+
+class App(Ventana):
+    def __init__(s):
+        super().__init__("Color de la barra", "cwm-color", (W, H))
+        s.v = s.antes = lee()
+        s.rgb = s.de(s.v)
+        s.arr = None
+
+    def de(s, v):
+        return [255, 136, 0] if v == "auto" else [int(v[i:i + 2], 16) for i in (0, 2, 4)]
+
+    def usa(s, v):
+        if v != s.v:
+            s.v = v
+            s.rgb = s.de(v)
+            pon(v)
+
+    def mueve(s, x):
+        s.rgb[s.arr] = max(0, min(255, (x - 60) * 255 // 400))
+        s.usa("%02x%02x%02x" % tuple(s.rgb))
+
+    def cuadro(s):
+        pg, scr, L = s.pg, s.scr, s.L
+        s.zonas = []
+        scr.fill(FONDO)
+        L.pinta(scr, 2, 20, 14, "Color de la barra", TEXTO)
+        L.pinta(scr, 0, 20, 48, "Mira la barra de arriba: cambia al momento.", GRIS)
+        for i, (n, c) in enumerate(COLORES):
+            r = pg.Rect(20 + i % 7 * 75, 80 + i // 7 * 78, 62, 40)
+            on = c == s.v
+            pg.draw.rect(scr, tuple(s.de(c)), r, border_radius=8)
+            pg.draw.rect(scr, LINEA, r, 1, border_radius=8)
+            if on or r.collidepoint(s.mouse):
+                pg.draw.rect(scr, VERDE if on else (140, 200, 162), r.inflate(8, 8), 3, border_radius=10)
+            L.pinta(scr, 1 if on else 0, r.centerx, r.bottom + 6, n, TEXTO, 1)
+            s.zonas.append((r, lambda c=c: s.usa(c)))
+        pg.draw.line(scr, LINEA, (20, 240), (W - 20, 240))
+        for i, (n, c) in enumerate((("Rojo", (214, 48, 40)), ("Verde", (40, 164, 70)), ("Azul", (44, 96, 214)))):
+            y = 262 + i * 34
+            L.pinta(scr, 0, 20, y - 8, n, TEXTO)
+            pg.draw.rect(scr, LINEA, (60, y - 3, 400, 6), border_radius=3)
+            x = 60 + s.rgb[i] * 400 // 255
+            pg.draw.rect(scr, c, (60, y - 3, x - 60, 6), border_radius=3)
+            pg.draw.circle(scr, GRIS, (x, y), 10)
+            pg.draw.circle(scr, BLANCO if s.arr != i else c, (x, y), 8)
+            L.pinta(scr, 0, W - 20, y - 8, str(s.rgb[i]), GRIS, 2)
+        L.pinta(scr, 0, 20, 356, "Color del tema" if s.v == "auto" else "#" + s.v, GRIS)
+        s.boton((20, H - 48, 150, 32), "Color del tema", lambda: s.usa("auto"), activo=s.v != "auto")
+        s.boton((W - 270, H - 48, 120, 32), "Deshacer", lambda: s.usa(s.antes), activo=s.v != s.antes)
+        s.boton((W - 140, H - 48, 120, 32), "Listo", lambda: pg.event.post(pg.event.Event(pg.QUIT)), True)
+
+    def corre(s):
+        pg, reloj = s.pg, s.pg.time.Clock()
+        while True:
+            x = None
+            for e in pg.event.get():
+                if e.type == pg.QUIT or e.type == pg.KEYDOWN and e.key in (pg.K_ESCAPE, pg.K_RETURN):
+                    return 0
+                if e.type == pg.MOUSEMOTION:
+                    s.mouse = e.pos
+                    x = e.pos[0]
+                elif e.type == pg.MOUSEBUTTONDOWN and e.button == 1:
+                    s.mouse = e.pos
+                    fila = (e.pos[1] - 262 + 17) // 34
+                    if 0 <= fila < 3 and 48 <= e.pos[0] <= 472 and e.pos[1] >= 245:
+                        s.arr, x = fila, e.pos[0]
+                    else:
+                        s.clic_zonas(e.pos)
+                elif e.type == pg.MOUSEBUTTONUP and e.button == 1:
+                    s.arr = None
+            if s.arr is not None and x is not None:         # una vez por cuadro, no por cada pixel que se mueve
+                s.mueve(x)
+            s.cuadro()
+            pg.display.flip()
+            reloj.tick(30)
+
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    if a:
+        v = a[0].lower().lstrip("#")
+        v = {n.lower(): c for n, c in COLORES}.get(v, v)
+        if v != "auto" and not re.fullmatch(r"[0-9a-f]{6}", v):
+            sys.exit("cwm-color: pon auto, un color como ff8800, o uno de estos: " + ", ".join(n.lower() for n, _ in COLORES))
+        pon(v)
+        return 0
+    return App().corre()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

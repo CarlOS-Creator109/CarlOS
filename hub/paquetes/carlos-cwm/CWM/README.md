@@ -18,7 +18,9 @@ Para compilar en Arch: `libxft libxinerama libxrender libxrandr libxext gdk-pixb
 | Tamano | arrastrar cualquier orilla o esquina, o Alt + clic derecho |
 | Programas | clic en Cain (arriba), la tecla Windows o Alt+F2 |
 | Menu rapido | clic en el escritorio |
+| Iconos del escritorio | los pone CFileM si esta instalado: lo que haya en `Escritorio` o `Desktop`. Se quitan con `echo no > ~/.config/cwm/escritorio` |
 | Menu de la ventana | clic en su nombre (arriba) o clic derecho en su barra |
+| Cambiar de ventana | clic en su rectangulo en la barra; otro clic la minimiza, el de en medio la cierra, el derecho abre su menu |
 | Lista de ventanas | clic en lo vacio de la barra de arriba, o clic de en medio en el escritorio |
 | Dock | clic abre o trae la ventana; clic de en medio abre otra. Las minimizadas salen al final |
 | Esconder el dock | jalarlo hacia abajo, o una de sus orillas hacia adentro |
@@ -64,6 +66,18 @@ si falta guardar algo; si alguna no se cierra, te avisa antes de seguir. Usa log
 
 Hibernar necesita swap en disco y `resume=` en el arranque. Si falta algo, el boton sale en gris y al darle clic te dice que hacer
 (`cwm-energia diagnostico`; no cambia nada solo).
+
+## Barras y docks: modo editor
+
+Boton de Cain > Acomodar (o `cwm --editar`, o clic derecho en la barra o el dock). Arrastra la barra o el dock a cualquier orilla
+de cualquier pantalla; de lado se ponen verticales. En cada uno, el boton verde lo duplica y el rojo lo quita. Enter guarda, Esc cancela.
+Se guarda en `~/.config/cwm/piezas`, una linea por pieza: `barra principal arriba`, `dock HDMI-1 izquierda enrollado`...
+Si desconectas una pantalla, sus piezas esperan a que vuelva.
+
+## Color de la barra
+
+Boton de Cain > Color (o `cwm-color`): colores ya hechos o el que quieras con los tres controles; la barra cambia al momento.
+Tambien `cwm-color naranja`, `cwm-color ff8800` y `cwm-color auto` (el del tema). En CarlOS 32 la de fabrica es naranja.
 
 ## Fondo
 

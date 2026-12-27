@@ -13,8 +13,8 @@ all: cwm cwm-fondo tema/tema/tema.conf
 tema/tema/tema.conf: cwm-tema cain.png cain-navidad.png
 	./cwm-tema --salida tema/tema
 
-cwm: cwm.c apps.c apps.h
-	$(CC) $(CFLAGS) $(XFT) -o $@ cwm.c apps.c -lX11 -lXft -lXrender -lXrandr -lXext $(PIX)
+cwm: cwm.c apps.c apps.h letras.h
+	$(CC) $(CFLAGS) $(XFT) -o $@ cwm.c apps.c -lX11 -lXft -lfontconfig -lXrender -lXrandr -lXext $(PIX)
 
 cwm-fondo: cwm-fondo.c
 	$(CC) $(CFLAGS) -O3 -ffast-math $(XFT) -o $@ cwm-fondo.c -lX11 -lXext -lXinerama $(PIX) -lm
@@ -30,6 +30,7 @@ install: all
 	install -Dm755 cwm-tema $(DESTDIR)$(PREFIX)/bin/cwm-tema
 	install -Dm755 cwm-pantallas $(DESTDIR)$(PREFIX)/bin/cwm-pantallas
 	install -Dm755 cwm-fondos $(DESTDIR)$(PREFIX)/bin/cwm-fondos
+	install -Dm755 cwm-color $(DESTDIR)$(PREFIX)/bin/cwm-color
 	install -Dm755 cwm-energia $(DESTDIR)$(PREFIX)/bin/cwm-energia
 	install -Dm755 cwm-session $(DESTDIR)$(PREFIX)/bin/cwm-session
 	install -Dm644 cwm.desktop $(DESTDIR)/usr/share/xsessions/cwm.desktop
@@ -41,7 +42,7 @@ install: all
 	chmod -R u=rwX,go=rX $(DESTDIR)$(PREFIX)/share/cwm
 
 uninstall:
-	rm -f $(addprefix $(DESTDIR)$(PREFIX)/bin/,cwm cwm-fondo cwm-tema cwm-pantallas cwm-fondos cwm-energia cwm-session) $(DESTDIR)/usr/share/xsessions/cwm.desktop
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/bin/,cwm cwm-fondo cwm-tema cwm-pantallas cwm-fondos cwm-color cwm-energia cwm-session) $(DESTDIR)/usr/share/xsessions/cwm.desktop
 	rm -rf $(DESTDIR)$(PREFIX)/share/cwm
 
 clean:

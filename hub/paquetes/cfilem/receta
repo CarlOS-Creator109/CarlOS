@@ -1,0 +1,19 @@
+# CFileM - el administrador de archivos de CarlOS y los iconos del escritorio.  Para actualizarlo: reemplaza la carpeta CFileM/ y sube pkgver
+pkgname=cfilem
+pkgver=0.2
+pkgrel=1
+pkgdesc="CFileM: administrador de archivos de CarlOS e iconos en el escritorio de CWM, hecho desde cero en C"
+license=(GPL-2.0-or-later)
+arch=(x86_64 i686)
+depends=(libX11 libXft fontconfig libXrandr libXext gdk-pixbuf dejavu-fonts-ttf tar gzip xz)
+makedepends=(libX11-devel libXft-devel fontconfig-devel libXrandr-devel libXext-devel gdk-pixbuf-devel pkg-config)
+
+build() {
+    cp -r "$startdir/CFileM" .
+    make -C CFileM clean
+    make -C CFileM
+}
+
+package() {
+    make -C CFileM DESTDIR="$pkgdir" install
+}

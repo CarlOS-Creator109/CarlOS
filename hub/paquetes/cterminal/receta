@@ -1,0 +1,19 @@
+# CTerminal - la terminal de CarlOS.  Para actualizarla: reemplaza la carpeta CTerminal/ y sube pkgver
+pkgname=cterminal
+pkgver=0.3
+pkgrel=1
+pkgdesc="CTerminal: la terminal de CarlOS, con pestanas y menus, hecha desde cero en C"
+license=(GPL-2.0-or-later)
+arch=(x86_64 i686)
+depends=(libX11 libXft fontconfig dejavu-fonts-ttf ncurses-base)
+makedepends=(libX11-devel libXft-devel fontconfig-devel pkg-config)
+
+build() {
+    cp -r "$startdir/CTerminal" .
+    make -C CTerminal clean
+    make -C CTerminal
+}
+
+package() {
+    make -C CTerminal DESTDIR="$pkgdir" install
+}

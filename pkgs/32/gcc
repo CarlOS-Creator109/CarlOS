@@ -14,6 +14,6 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-unshare -r chroot "$R" /usr/bin/env -i PATH=/usr/bin TMPDIR=/tmp /usr/bin/sh -c '
+unshare -rm sh -c 'mount -t tmpfs tmpfs "$0/tmp" && exec chroot "$0" "$@"' "$R" /usr/bin/env -i PATH=/usr/bin TMPDIR=/tmp /usr/bin/sh -c '
     d=$(mktemp -d) && cat > $d/x.c && gcc "$@" -o $d/x $d/x.c >&2 && cat $d/x; r=$?; rm -rf $d; exit $r' sh "${a[@]}" < "$src" > "$out"
 chmod 755 "$out"

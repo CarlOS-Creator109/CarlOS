@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=CTerminal
+GenericName=Terminal
+Comment=La terminal de CarlOS
+Exec=cterminal
+Icon=cterminal
+Terminal=false
+StartupWMClass=CTerminal
+Categories=System;TerminalEmulator;
+Keywords=terminal;consola;shell;bash;
+Actions=nueva;
+
+[Desktop Action nueva]
+Name=Ventana nueva
+Exec=cterminal

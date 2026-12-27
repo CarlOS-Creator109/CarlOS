@@ -50,16 +50,16 @@ static int instalado(const char *prog)
 /* xterm y lxterminal quieren el comando en una sola palabra; los demas, separado */
 void apps_en_terminal(char *dst, int n, const char *cmd, int esperar)
 {
-    static const char *t[] = { "lxterminal", "xterm", "urxvt", "st", "xfce4-terminal", "x-terminal-emulator" };
+    static const char *t[] = { "cterminal", "lxterminal", "xterm", "urxvt", "st", "xfce4-terminal", "x-terminal-emulator" };
     char q[1400]; int k = 0, i;
     for (const char *s = cmd; *s && k < (int)sizeof q - 100; s++) {
         if (*s == '\'') { memcpy(q + k, "'\\''", 4); k += 4; } else q[k++] = *s;
     }
     q[k] = 0;
     if (esperar) strcat(q, "; printf \"\\n[Enter para cerrar] \"; read x");
-    for (i = 0; i < 5 && !instalado(t[i]); i++) ;
-    if (i < 2) snprintf(dst, (size_t)n, "exec %s -e '%s'", t[i], q);
-    else if (i == 4) snprintf(dst, (size_t)n, "exec xfce4-terminal -x sh -c '%s'", q);
+    for (i = 0; i < 6 && !instalado(t[i]); i++) ;
+    if (i < 3) snprintf(dst, (size_t)n, "exec %s -e '%s'", t[i], q);
+    else if (i == 5) snprintf(dst, (size_t)n, "exec xfce4-terminal -x sh -c '%s'", q);
     else snprintf(dst, (size_t)n, "exec %s -e sh -c '%s'", t[i], q);
 }
 

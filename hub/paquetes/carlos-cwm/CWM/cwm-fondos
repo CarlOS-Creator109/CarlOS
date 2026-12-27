@@ -28,7 +28,7 @@ EXT = (".png", ".jpg", ".jpeg", ".jpe", ".webp", ".bmp", ".gif", ".svg", ".tif",
 MW, MH = 176, 99
 AJUSTES = [("Llenar la pantalla", "llenar"), ("Que quepa completa", "ajustar"), ("Estirar", "estirar"), ("Centrada", "centro"), ("Mosaico", "mosaico")]
 NIEVES = [("Solo en Navidad", "auto"), ("Siempre", "si"), ("Nunca", "no")]
-ANIMADOS = [("Automático", "auto"), ("Amarillo", "olas:carlos"), ("Navidad", "olas:navidad"), ("Noche", "olas:noche")]
+ANIMADOS = [("Automático", "auto"), ("Amarillo", "olas:carlos"), ("Cielo", "olas:carlos32"), ("Navidad", "olas:navidad"), ("Noche", "olas:noche")]
 
 
 def lee():
@@ -56,6 +56,19 @@ def navidad():
     e = os.environ.get("CWM_NAVIDAD")
     t = time.localtime()
     return e == "1" if e else (t.tm_mon == 11 and t.tm_mday >= 24) or t.tm_mon == 12 or (t.tm_mon == 1 and t.tm_mday <= 2)
+
+
+def del_tema():
+    """que fondo animado trae el tema puesto (el de CarlOS 32 es otro)"""
+    n = "-navidad" if navidad() else ""
+    for d in (os.environ.get("CWM_TEMA"), os.path.expanduser("~/.config/cwm/tema"), "/usr/share/cwm/tema"):
+        for r in ((d + n, d) if n else (d,)) if d else ():
+            try:
+                m = re.search(r"\(paleta (\w+)\)", open(os.path.join(r, "tema.conf"), encoding="utf-8").read())
+                return "olas:" + (m.group(1) if m else "carlos")
+            except OSError:
+                pass
+    return "olas:navidad" if n else "olas:carlos"
 
 
 def lugares():
@@ -137,7 +150,7 @@ class App(Ventana):
         s.puesto = lee()
         s.d = dict(s.puesto)
         s.minis, s.sups, s.msg, s.ult, s.arr = Minis(), {}, "", (0, None), False
-        s.lug = lugares()
+        s.lug, s.auto = lugares(), del_tema()
         f = s.d["fondo"]
         s.abre_dir(os.path.dirname(f[7:]) if f.startswith("imagen:") and os.path.isfile(f[7:]) else None)
 
@@ -193,7 +206,7 @@ class App(Ventana):
             pg.draw.rect(scr, (255, 206, 84), (cx - 32, cy - 18, 64, 42), border_radius=5)
             pg.draw.rect(scr, (178, 118, 16), (cx - 32, cy - 18, 64, 42), 2, border_radius=5)
         else:
-            f = ("olas:navidad" if navidad() else "olas:carlos") if v == "auto" else v
+            f = s.auto if v == "auto" else v
             px = s.minis.pide(f)
             if px:
                 if f not in s.sups:

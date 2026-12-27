@@ -1,0 +1,16 @@
+# Lo normal es cambiarlos en Editar > Preferencias.
+# Ajustes de CTerminal. Copialo a ~/.config/cterminal/config y quita el # de lo que quieras cambiar.
+#fuente=DejaVu Sans Mono
+#tamano=14
+#historial=5000
+# menus=no quita la barra Archivo / Editar / Pestañas / Ayuda
+#menus=si
+# cursor: bloque, raya o abajo
+#cursor=bloque
+# colores en hexadecimal; sin ponerlos, el fondo y las pestañas siguen al tema de CWM
+#fondo=000000
+#letra=ffffff
+#seleccion=3a5f8f
+#color_cursor=ffffff
+# color0 a color15 son los colores que usan los programas (ls, vim...)
+#color1=e0564c

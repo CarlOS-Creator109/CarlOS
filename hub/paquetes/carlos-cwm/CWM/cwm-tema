@@ -3,7 +3,8 @@
 """cwm-tema - dibuja con pygame el tema de CWM (ventanas, barra, dock, iconos) y lo guarda para el gestor.
 
   cwm-tema                      tema normal + el de Navidad (CWM cambia solo del 24 nov al 2 ene)
-  cwm-tema --paleta noche       siempre el mismo: carlos, navidad o noche
+  cwm-tema --paleta noche       siempre el mismo: carlos, navidad, noche, carlos32 o navidad32
+  cwm-tema --edicion 32         el par naranja de CarlOS 32 (en un sistema de 32 bits ya es el normal)
   cwm-tema --salida DIR         lo guarda en otra carpeta (por defecto ~/.config/cwm/tema)
 
 Despues: menu de CarlOS > Reiniciar CWM.  Para inventar tu estilo cambia PALETAS o las funciones
@@ -39,6 +40,13 @@ PALETAS = {
                     menu=(34, 38, 48), menu_texto=(222, 230, 226), barra=((48, 54, 68), (28, 32, 42)),
                     dock_borde=(84, 94, 112), fondo=((8, 12, 22), (14, 48, 44), (92, 214, 140)), nieve=0),
 }
+# CarlOS 32: naranja como su "32B", con el cielo de su GRUB. barra_texto = letra de la barra; dock = si no es igual a la barra
+_N = dict(act=((250, 146, 44), (206, 92, 6)), act_borde=(126, 52, 0), act_texto=BLANCO, menu=(255, 250, 244), menu_texto=(64, 32, 8),
+          barra=((255, 172, 82), (246, 128, 8)), barra_texto=(58, 26, 0), dock=((255, 252, 247), (244, 228, 210)), dock_borde=(206, 164, 122))
+PALETAS["carlos32"] = dict(_N, ina=((196, 186, 174), (152, 141, 128)), ina_borde=(112, 101, 90), ina_texto=(246, 241, 234),
+                           fondo=((60, 192, 255), (0, 130, 214), (240, 255, 210)), nieve=0)
+PALETAS["navidad32"] = dict(_N, ina=((110, 168, 126), (62, 116, 80)), ina_borde=(38, 78, 52), ina_texto=(228, 240, 232),
+                            fondo=PALETAS["navidad"]["fondo"], nieve=100)
 BOLITAS = dict(close=(244, 60, 50), min=(246, 196, 62), max=(84, 204, 92))
 
 
@@ -67,7 +75,7 @@ def boton(col, cual, activa, gris, triste=False):
     n = BTN * S
     g = pygame.transform.scale(fondo, (n, n))
     c, r = n // 2, n // 2 - S // 2
-    rojiza = cual == "close" and col[0][0] > 200 and col[0][1] < 120      # rojo sobre rojo: orilla clara
+    rojiza = cual == "close" and col[0][0] > 200 and col[0][1] < 170      # rojo sobre rojo o naranja: orilla clara
     pygame.draw.circle(g, (255, 214, 206) if rojiza else mezcla(color, NEGRO, .45), (c, c), r)
     for i in range(r - S, 0, -1):                           # esfera: mas clara hacia arriba a la izquierda
         t = 1 - i / (r - S)
@@ -350,7 +358,7 @@ def dibuja(nombre, salida, extra):
     img["menu_bg"] = degradado(8, 8, P["menu"], P["menu"])
     img["menu_sel"] = degradado(8, MENU_H, *P["act"])
     img["barra"] = barra(8, BARRA_H, P["barra"])
-    img["dock"] = degradado(8, DOCK_H, *P["barra"])
+    img["dock"] = degradado(8, DOCK_H, *P.get("dock", P["barra"]))
     for n, fn in ICONOS.items():
         img["icono_" + n] = pygame.transform.smoothscale(fn(), (40, 40))
     for o in ("normal", "triste", "dormido"):
@@ -361,7 +369,7 @@ def dibuja(nombre, salida, extra):
         img["icono_" + n] = cabe(s, 40)
     aqui = os.path.dirname(os.path.realpath(__file__))
     for d in (aqui, "/usr/share/cwm"):
-        p = os.path.join(d, "cain-navidad.png" if nombre == "navidad" else "cain.png")
+        p = os.path.join(d, "cain-navidad.png" if nombre.startswith("navidad") else "cain.png")
         if os.path.isfile(p):
             try:
                 img["logo"] = cabe(carga(p), BARRA_H - 2)
@@ -377,8 +385,8 @@ def dibuja(nombre, salida, extra):
                 act_bg=h(P["act"][1]), ina_bg=h(P["ina"][1]), act_text=h(P["act_texto"]), ina_text=h(P["ina_texto"]),
                 act_border=h(P["act_borde"]), ina_border=h(P["ina_borde"]), menu_bg=h(P["menu"]),
                 menu_sel=h(P["act"][1]), menu_text=h(P["menu_texto"]), menu_seltext=h(P["act_texto"]),
-                menu_border=h(P["act_borde"]), barra_bg=h(P["barra"][1]), barra_text=h(P["menu_texto"]),
-                dock_bg=h(P["barra"][1]), dock_borde=h(P["dock_borde"]),
+                menu_border=h(P["act_borde"]), barra_bg=h(P["barra"][1]), barra_text=h(P["menu_texto"]), barra_fg=h(P.get("barra_texto", P["menu_texto"])),
+                dock_bg=h(P.get("dock", P["barra"])[1]), dock_borde=h(P["dock_borde"]),
                 fondo_arriba=h(P["fondo"][0]), fondo_abajo=h(P["fondo"][1]), fondo_linea=h(P["fondo"][2]), nieve=P["nieve"])
     with open(os.path.join(salida, "tema.conf"), "w", encoding="utf-8") as f:
         f.write("# generado por cwm-tema (paleta %s)\n" % nombre)
@@ -390,15 +398,17 @@ def main():
     p = argparse.ArgumentParser(description="Dibuja el tema de CWM con pygame")
     p.add_argument("--paleta", choices=["auto"] + sorted(PALETAS), default="auto")
     p.add_argument("--salida", default=os.path.expanduser("~/.config/cwm/tema"))
+    p.add_argument("--edicion", choices=["64", "32"], default="32" if struct.calcsize("P") == 4 else "64")
     a = p.parse_args()
+    sufijo = "32" if a.edicion == "32" else ""
     a.salida = a.salida.rstrip("/")
     pygame.display.init()
     pygame.display.set_mode((1, 1), 0, 32)
     extra = iconos_extra()
     nav = a.salida + "-navidad"
-    dibuja("carlos" if a.paleta == "auto" else a.paleta, a.salida, extra)
+    dibuja("carlos" + sufijo if a.paleta == "auto" else a.paleta, a.salida, extra)
     if a.paleta == "auto":
-        dibuja("navidad", nav, extra)
+        dibuja("navidad" + sufijo, nav, extra)
     elif os.path.isfile(os.path.join(nav, "tema.conf")):    # si no, en Navidad ganaria el otro
         shutil.rmtree(nav)
 

@@ -12,14 +12,16 @@ if [ ! -e "$C/menu" ]; then              # el menu de fabrica; si lo cambias ya 
         if [ -f "$HOME/Desktop/carlos-instalador.desktop" ]; then
             pon "Instalar CarlOS" "sudo cinstall-gui" cinstall-gui && echo -
         fi
-        pon "Terminal" "lxterminal" lxterminal
-        pon "Archivos" "pcmanfm" pcmanfm
+        T=cterminal; command -v $T >/dev/null || T=lxterminal
+        A=cfilem; command -v $A >/dev/null || A=pcmanfm
+        pon "Terminal" "$T" "$T"
+        pon "Archivos" "$A" "$A"
         pon "Internet" "netsurf-gtk3" netsurf-gtk3
         pon "Editor" "mousepad" mousepad
         echo -
-        pon "Red y Wi-Fi" "lxterminal -e nmtui" nmtui
+        pon "Red y Wi-Fi" "$T -e nmtui" nmtui
         pon "Sonido" "pavucontrol" pavucontrol
-        pon "Información del sistema" "lxterminal -e sh -c 'cinfo; read x'" cinfo
+        pon "Información del sistema" "$T -e sh -c 'cinfo; read x'" cinfo
     } > "$C/menu"
 fi
 exec cwm-session

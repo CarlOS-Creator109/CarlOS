@@ -1,6 +1,6 @@
 # cinstall (texto, con dialog) + cinstall-gui (grafico, Python + pygame, estilo Calamares)
 pkgname=carlos-instalador
-pkgver=0.8
+pkgver=0.9
 pkgrel=1
 pkgdesc="Instalador de CarlOS (cinstall-gui grafico y cinstall de texto)"
 arch=(any)

@@ -181,11 +181,11 @@ cmd_sysroot() {
     case "$DESKTOP" in
         xfce) DPKGS="xfce4" ;;
         lxde) DPKGS="lxde" ;;
-        cwm)  DPKGS="lxde mousepad carlos-cwm"      # carlos-cwm sale del repo extra; de LXDE se usan los programas, y queda de respaldo
+        cwm)  DPKGS="lxde mousepad carlos-cwm cterminal cfilem"      # carlos-cwm, cterminal y cfilem salen del repo extra; de LXDE se usan los programas, y queda de respaldo
               [ -f cpkgs/keys/extra.pem ] || die "falta cpkgs/keys/extra.pem (tu llave publica): cd hub && ./crepo llave" ;;
         *) die "DESKTOP debe ser cwm, lxde o xfce" ;;
     esac
-    $SUDO mkdir -p $S
+    mkdir -p $B; $SUDO mkdir -p $S
     echo "== cpkgs -> $S ($DESKTOP), baja ~900 MB la primera vez =="
     cpk -Sy
     # shellcheck disable=SC2086

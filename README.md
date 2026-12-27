@@ -22,7 +22,7 @@ Kernel Linux propio + `cinit` (BusyBox) con Cain + paquetes de Void Linux (con `
 Ademas de `[carlos]` y Void, `cpkgs` lee repos externos firmados. El de CarlOS se llama `extra` y se arma con lo que hay en
 [hub/](hub/README.md): GitHub guarda los paquetes, Render da la direccion y tu llave los firma.
 
-    sudo cpkgs -Sy carlos-cwm                      # el gestor de ventanas propio
+    sudo cpkgs -Sy carlos-cwm cterminal cfilem     # el gestor de ventanas, la terminal y el de archivos, todos propios
     echo lxde | sudo tee /etc/carlos/desktop       # entrar a LXDE en vez de CWM (cwm para regresar)
 
 ## Arranque
@@ -77,7 +77,7 @@ Al cambiar de kernel hay que repetir `initrd` y `sfs` (los modulos van con su ve
 Para procesadores de 32 bits (i686). Es lo mismo con `BITS=32` delante, y va aparte: `build32/`, `kernel/32/`, `hub/raiz32/`.
 
     BITS=32 ./kernel/dell-build.sh                                                  # el kernel, en la Dell
-    cd hub && BITS=32 ./crepo compilar && BITS=32 ./crepo publicar && cd ..         # CWM de 32 en el repo extra
+    cd hub && BITS=32 ./crepo compilar && BITS=32 ./crepo publicar && cd ..         # CWM, CTerminal y CFileM de 32 en el repo extra
     BITS=32 ./build.sh sysroot && BITS=32 ./build.sh all && BITS=32 ./build.sh run-iso
 
 - El escritorio pide **SSE2**: Pentium 4, Pentium M, Atom o mas nuevo. En un Pentium III arranca, pero solo la terminal.
